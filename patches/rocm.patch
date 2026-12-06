@@ -1,0 +1,92 @@
+--- a/cli/tts_generate_samples.py
++++ b/cli/tts_generate_samples.py
+@@ -502,6 +502,8 @@
+         )
+ 
+     def ensure_environment(self, engine: str) -> Path:
++        if engine == ENGINE_QWEN3 and os.environ.get("TATER_ROCM_PYTHON"):
++            return Path(os.environ["TATER_ROCM_PYTHON"])
+         if engine == ENGINE_PIPER:
+             return self.data_dir / ".venv" / "bin" / "python"
+         if engine in self.environment_failures:
+--- a/cli/tts_qwen_worker.py
++++ b/cli/tts_qwen_worker.py
+@@ -37,13 +37,14 @@
+ 
+ def runtime() -> tuple[str, torch.dtype]:
+     if torch.cuda.is_available():
+-        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
++        dtype = torch.bfloat16 if not torch.version.hip and torch.cuda.is_bf16_supported() else torch.float16
+         return "cuda:0", dtype
+     return "cpu", torch.float32
+ 
+ 
+ def load_model(model_id: str) -> Qwen3TTSModel:
+     device, dtype = runtime()
++    print(f"Qwen voice model: {device} ({dtype}); ROCm {torch.version.hip or 'off'}", flush=True)
+     return Qwen3TTSModel.from_pretrained(
+         model_id,
+         device_map=device,
+--- a/cli/setup_python_venv
++++ b/cli/setup_python_venv
+@@ -206,9 +206,8 @@
+ echo "   ===== Installing TensorFlow stack (${TF_SPEC}) ====="
+ pip_install "${tf_install_specs[@]}"
+ 
+-${GPU} && torchgpu='--index-url https://download.pytorch.org/whl/cu129' || torchgpu=""
+-echo "   ===== Installing torch and torchaudio ${torchgpu:+[cuda]} ====="
+-pip_install "torch==2.9.1" "torchaudio==2.9.1" ${torchgpu}
++echo "   ===== Installing CPU torch and torchaudio for the microWakeWord environment ====="
++pip_install --index-url https://download.pytorch.org/whl/cpu "torch==2.9.1" "torchaudio==2.9.1"
+ 
+ echo "   ===== Checking microwakeword ====="
+ MWW="${DATA_DIR}/tools/microWakeWord"
+--- a/trainer_server.py
++++ b/trainer_server.py
+@@ -4156,13 +4156,13 @@
+             STATE["training"]["log_offset"] = log_path.stat().st_size if log_path.exists() else 0
+ 
+     _append_train_log("================================================================================")
+-    _append_train_log("===== Nvidia Docker Training Run =====")
++    _append_train_log("===== AMD Docker Training Run =====")
+     _append_train_log("================================================================================")
+ 
+     try:
+         with open(log_path, "a", encoding="utf-8") as lf:
+             lf.write("\n" + ("=" * 80) + "\n")
+-            lf.write("===== Nvidia Docker Training Run =====\n")
++            lf.write("===== AMD Docker Training Run =====\n")
+             lf.write(("=" * 80) + "\n")
+             lf.flush()
+     except Exception:
+--- a/train_wake_word
++++ b/train_wake_word
+@@ -127,7 +127,7 @@
+ if [[ "${BOUNDARY_ONLY:-false}" == "true" ]]; then
+     echo "===== Boundary-only mode: detector models will be preserved ====="
+ fi
+-"${CLIDIR}/cudainfo"
++echo "Training backend: CPU TensorFlow, ROCm for Qwen in hybrid mode"
+ echo
+ START_TS=$EPOCHSECONDS
+ 
+@@ -155,19 +155,6 @@
+ # Do NOT append user environment flags (can cause hard failures).
+ export TF_XLA_FLAGS="${TF_XLA_FLAGS:---tf_xla_auto_jit=0}"
+ 
+-if ${IS_BLACKWELL} ; then
+-    # TF 2.20 + Blackwell is often unstable with cuda_malloc_async.
+-    unset TF_GPU_ALLOCATOR
+-    echo "ℹ️  Blackwell detected (compute capability ${GPU_COMPUTE_CAPABILITY}): using compatibility GPU defaults."
+-else
+-    export TF_GPU_ALLOCATOR="${TF_GPU_ALLOCATOR:-cuda_malloc_async}"
+-fi
+-
+-# Enable driver-side PTX JIT fallback when ptxas/nvlink are unavailable.
+-[ -z "${XLA_FLAGS:-}" ] && export XLA_FLAGS="--xla_gpu_unsafe_fallback_to_driver_on_ptxas_not_found"
+-
+-export NVIDIA_TF32_OVERRIDE=1
+-export TF_CUDNN_WORKSPACE_LIMIT_IN_MB=512
+ export GLOG_minloglevel=2
+ export GRPC_VERBOSITY=ERROR
+ # -----------------------------------------------------------------------------
