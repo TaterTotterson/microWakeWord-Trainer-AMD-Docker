@@ -33,9 +33,17 @@ RUN git init -q /opt/trainer \
     && git -C /opt/trainer checkout -q --detach FETCH_HEAD \
     && git -C /opt/trainer apply /opt/amd-trainer/rocm.patch
 
+COPY patches/web-ui.patch /opt/amd-trainer/web-ui.patch
+RUN git -C /opt/trainer apply /opt/amd-trainer/web-ui.patch \
+    && apt-get update && apt-get install -y --no-install-recommends gh \
+    && rm -rf /var/lib/apt/lists/* \
+    && /opt/trainer-qa/bin/python -m pip install --no-cache-dir \
+        'uvicorn[standard]==0.30.6' 'onnx-asr[hub]>=0.12.0,<1' 'onnxruntime>=1.18,<1.27'
+
 COPY trainer.py /opt/amd-trainer/trainer.py
 COPY LICENSE /opt/amd-trainer/LICENSE
 ENV PYTHONUNBUFFERED=1 DATA_DIR=/data REC_VENV_DIR=/opt/trainer-qa
 WORKDIR /data
+EXPOSE 8789
 ENTRYPOINT ["/opt/trainer-qa/bin/python", "/opt/amd-trainer/trainer.py"]
-CMD ["--help"]
+CMD ["serve"]

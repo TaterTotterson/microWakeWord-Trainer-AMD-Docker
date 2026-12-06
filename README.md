@@ -1,6 +1,6 @@
 # Tater Wake Word Trainer for AMD GPUs
 
-A command-line Docker build of the Tater Wake Word Trainer for Linux. It reuses the upstream training pipeline, assets, and wake bundle format at a pinned revision of the NVIDIA Docker Trainer. Its commands are `doctor`, `tts-smoke`, and `train`.
+A Docker build of the Tater Wake Word Trainer for Linux with the existing web UI and command-line training. It reuses the upstream training pipeline, assets, and wake bundle format at a pinned revision of the NVIDIA Docker Trainer. Its commands are `serve`, `doctor`, `tts-smoke`, and `train`.
 
 ## GPU support
 
@@ -20,6 +20,24 @@ docker build -t tater-wakeword-trainer-amd:dev .
 docker run --rm --device=/dev/kfd --device=/dev/dri \
   tater-wakeword-trainer-amd:dev doctor
 ```
+
+## Run the web UI
+
+`serve` is the default command. Use a persistent data directory for recordings, model caches, and bundles.
+
+```sh
+mkdir -p ./data
+docker run -d --name tater-amd-trainer --init --stop-timeout=30 \
+  --device=/dev/kfd --device=/dev/dri --shm-size=2g -p 8789:8789 \
+  --mount "type=bind,src=$(pwd)/data,dst=/data" \
+  tater-wakeword-trainer-amd:dev
+```
+
+Open [localhost:8789](http://localhost:8789) on the Docker host, or use the host's IP address from another device on the LAN. Use `serve --help` for the bind address and port options. Pocket setup and community worker controls are available in **More**.
+
+Standalone `train` and `serve` each reserve their data directory. Stop the server before running a standalone CLI training job with the same directory, or give the CLI a separate data mount.
+
+## Generate a short GPU test
 
 For a short Qwen test, mount a dedicated data directory. The first run downloads the public Qwen voice-design model and writes sample WAVs into `tts-smoke/`.
 
@@ -52,4 +70,4 @@ On a Ryzen AI Max+ 395 with Radeon 8060S graphics, the built image passed the RO
 
 ## Source and license
 
-The Dockerfile checks out a fixed [Tater NVIDIA Docker Trainer](https://github.com/TaterTotterson/microWakeWord-Trainer-Nvidia-Docker/tree/cae1e8f96756953374c9b71a16988160d6e5c9d7) commit and applies the ROCm changes in `patches/rocm.patch`. The upstream project provides model credits and asset notices. This repository is licensed under the GNU AGPL v3. See [LICENSE](LICENSE).
+The Dockerfile checks out a fixed [Tater NVIDIA Docker Trainer](https://github.com/TaterTotterson/microWakeWord-Trainer-Nvidia-Docker/tree/cae1e8f96756953374c9b71a16988160d6e5c9d7) commit and applies the ROCm and web UI patches. The upstream project provides model credits and asset notices. This repository is licensed under the GNU AGPL v3. See [LICENSE](LICENSE).

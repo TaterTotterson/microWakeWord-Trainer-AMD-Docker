@@ -1,0 +1,65 @@
+--- a/trainer_server.py
++++ b/trainer_server.py
+@@ -377,17 +377,17 @@
+     if tts_mode != "piper" and not _pocket_setup().status("en")["ready"]:
+         return "Finish Pocket setup in More before enabling community training."
+-    if (ROOT_DIR / "cli").is_dir():
+-        try:
+-            result = subprocess.run([sys.executable, "-c",
+-                "import ctypes; d=ctypes.CDLL('libcuda.so.1'); "
+-                "r=d.cuInit(0); n=ctypes.c_int(); "
+-                "r=r or d.cuDeviceGetCount(ctypes.byref(n)); "
+-                "raise SystemExit(0 if r == 0 and n.value > 0 else 1)"],
+-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12)
+-            if result.returncode:
+-                return "NVIDIA CUDA is unavailable. Restore GPU access before enabling the worker."
+-        except (OSError, subprocess.TimeoutExpired):
+-            return "NVIDIA CUDA is unavailable. Check the host driver and container GPU access."
+-    return ""
++    rocm_python = os.environ.get("TATER_ROCM_PYTHON")
++    if not rocm_python:
++        return "The AMD Trainer ROCm environment is unavailable."
++    try:
++        result = subprocess.run(
++            [rocm_python, "-c", "import torch; raise SystemExit(0 if torch.version.hip and torch.cuda.is_available() else 1)"],
++            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12,
++        )
++        if result.returncode == 0:
++            return ""
++    except (OSError, subprocess.TimeoutExpired):
++        pass
++    return "AMD ROCm is unavailable. Check the host driver and container GPU access."
+ 
+ 
+--- a/frontend/src/TrainerApp.vue
++++ b/frontend/src/TrainerApp.vue
+@@ -344,5 +344,5 @@
+   <div class="app-shell trainer-shell">
+     <header class="workspace-topbar">
+-      <div class="workspace-brand"><picture class="tater-brand-symbol"><source media="(prefers-color-scheme: light)" :srcset="brandLogoLightUrl" /><img class="tater-brand-logo" :src="brandLogoUrl" alt="Tater" width="112" height="56" /></picture><div><h1>Wake Word Trainer</h1><div class="local-trainer-status"><span>{{ isApple ? 'Apple Silicon · local trainer' : 'NVIDIA · Docker / CUDA' }}</span><small>{{ trainerVersion }}</small><small :title="trainer.liveState === 'live' ? 'Updates arrive automatically' : 'Updates retry automatically when the connection returns'">{{ ({ live: 'Live', connecting: 'Connecting…', reconnecting: 'Reconnecting…', polling: 'Auto refresh', paused: 'Paused' })[trainer.liveState] }}</small></div></div></div>
++      <div class="workspace-brand"><picture class="tater-brand-symbol"><source media="(prefers-color-scheme: light)" :srcset="brandLogoLightUrl" /><img class="tater-brand-logo" :src="brandLogoUrl" alt="Tater" width="112" height="56" /></picture><div><h1>Wake Word Trainer</h1><div class="local-trainer-status"><span>{{ isApple ? 'Apple Silicon · local trainer' : 'AMD · Docker / ROCm' }}</span><small>{{ trainerVersion }}</small><small :title="trainer.liveState === 'live' ? 'Updates arrive automatically' : 'Updates retry automatically when the connection returns'">{{ ({ live: 'Live', connecting: 'Connecting…', reconnecting: 'Reconnecting…', polling: 'Auto refresh', paused: 'Paused' })[trainer.liveState] }}</small></div></div></div>
+       <nav class="workspace-nav" aria-label="Trainer areas">
+         <button v-for="tab in tabs" :key="tab.id" type="button" :aria-current="trainer.activeView === tab.id || (tab.id === 'firmware' && trainer.activeView === 'word') ? 'page' : undefined" @click="changeView(tab.id)"><UiIcon :name="tab.icon" />{{ tab.label }}<span v-if="tab.id === 'captured' && trainer.captured.captured_count" class="nav-count">{{ trainer.captured.captured_count }}</span></button>
+@@ -389,5 +389,5 @@
+               </div>
+             </section>
+-            <aside class="stack"><section class="panel"><h3>This training run</h3><dl class="training-run-summary"><div><dt>Wake word</dt><dd>{{ currentTrainingWord }}</dd></div><div><dt>Trainer</dt><dd>{{ isApple ? 'Apple Silicon · local trainer' : 'NVIDIA · Docker / CUDA' }}</dd></div><div><dt>Recordings</dt><dd>{{ personalCount }} personal · {{ negativeCount }} negatives</dd></div><div v-if="trainer.trainingTargets.length"><dt>Requested models</dt><dd>{{ trainer.trainingTargets.join(', ') }}</dd></div><div><dt>Published JSON</dt><dd>Existing versions remain available</dd></div></dl></section><section class="panel"><h3>When it is ready</h3><p class="workspace-note">Validation results, a saved version, and its JSON links appear on the word’s page.</p><div class="row"><span class="pill">Bundle JSON</span><span class="pill">ESPHome JSON with MicroWakeWord</span></div></section></aside>
++            <aside class="stack"><section class="panel"><h3>This training run</h3><dl class="training-run-summary"><div><dt>Wake word</dt><dd>{{ currentTrainingWord }}</dd></div><div><dt>Trainer</dt><dd>{{ isApple ? 'Apple Silicon · local trainer' : 'AMD · Docker / ROCm' }}</dd></div><div><dt>Recordings</dt><dd>{{ personalCount }} personal · {{ negativeCount }} negatives</dd></div><div v-if="trainer.trainingTargets.length"><dt>Requested models</dt><dd>{{ trainer.trainingTargets.join(', ') }}</dd></div><div><dt>Published JSON</dt><dd>Existing versions remain available</dd></div></dl></section><section class="panel"><h3>When it is ready</h3><p class="workspace-note">Validation results, a saved version, and its JSON links appear on the word’s page.</p><div class="row"><span class="pill">Bundle JSON</span><span class="pill">ESPHome JSON with MicroWakeWord</span></div></section></aside>
+           </div>
+ 
+--- a/static/ui/trainer-ui.js
++++ b/static/ui/trainer-ui.js
+@@ -5789,5 +5789,5 @@
+ 				height: "56"
+ 			})]), U("div", null, [y[75] ||= U("h1", null, "Wake Word Trainer", -1), U("div", mf, [
+-				U("span", null, j("NVIDIA · Docker / CUDA"), 1),
++				U("span", null, j("AMD · Docker / ROCm"), 1),
+ 				U("small", null, j("v49.4")),
+ 				U("small", { title: I(Y).liveState === "live" ? "Updates arrive automatically" : "Updates retry automatically when the connection returns" }, j({
+@@ -5982,5 +5982,5 @@
+ 					]), U("aside", Kf, [U("section", qf, [y[94] ||= U("h3", null, "This training run", -1), U("dl", Jf, [
+ 						U("div", null, [y[89] ||= U("dt", null, "Wake word", -1), U("dd", null, j(h.value), 1)]),
+-						U("div", null, [y[90] ||= U("dt", null, "Trainer", -1), U("dd", null, j("NVIDIA · Docker / CUDA"), 1)]),
++						U("div", null, [y[90] ||= U("dt", null, "Trainer", -1), U("dd", null, j("AMD · Docker / ROCm"), 1)]),
+ 						U("div", null, [y[91] ||= U("dt", null, "Recordings", -1), U("dd", null, j(I(pl)) + " personal · " + j(I(ml)) + " negatives", 1)]),
+ 						I(Y).trainingTargets.length ? (V(), H("div", Yf, [y[92] ||= U("dt", null, "Requested models", -1), U("dd", null, j(I(Y).trainingTargets.join(", ")), 1)])) : K("", !0),

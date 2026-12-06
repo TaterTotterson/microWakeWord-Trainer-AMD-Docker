@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Command-line entry point for the AMD Docker Trainer."""
+"""Command-line and web entry points for the AMD Docker Trainer."""
 
 import argparse
 import json
@@ -44,18 +44,30 @@ def positive_int(value):
     return number
 
 
+def port_number(value):
+    port = positive_int(value)
+    if port > 65535:
+        raise argparse.ArgumentTypeError("must be a port from 1 to 65535")
+    return port
+
+
 def parser_for_cli():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    default_data = Path(os.environ.get("DATA_DIR", "/data"))
+    web = commands.add_parser("serve", help="Start the Trainer web UI")
+    web.add_argument("--host", default=os.environ.get("REC_HOST", "0.0.0.0"))
+    web.add_argument("--port", type=port_number, default=os.environ.get("REC_PORT", "8789"))
+    web.add_argument("--data-dir", type=Path, default=default_data)
     commands.add_parser("doctor", help="Verify ROCm access and FP16 compute")
     smoke = commands.add_parser("tts-smoke", help="Generate a small Qwen voice-design sample on ROCm")
     smoke.add_argument("phrase")
     smoke.add_argument("--clips", type=positive_int, default=2)
     smoke.add_argument("--output", type=Path)
-    smoke.add_argument("--data-dir", type=Path, default=Path(os.environ.get("DATA_DIR", "/data")))
+    smoke.add_argument("--data-dir", type=Path, default=default_data)
     train = commands.add_parser("train", help="Train and export a wake bundle")
     train.add_argument("phrase")
-    train.add_argument("--data-dir", type=Path, default=Path(os.environ.get("DATA_DIR", "/data")))
+    train.add_argument("--data-dir", type=Path, default=default_data)
     train.add_argument("--language", default="en")
     train.add_argument("--samples", type=positive_int, default=50000)
     train.add_argument("--training-steps", type=positive_int, default=80000)
@@ -93,26 +105,17 @@ def tts_smoke(args):
     print(f"Qwen WAV files: {output}", flush=True)
 
 
-def train_bundle(args):
-    if args.tts == "hybrid":
-        check_gpu()
-    data = args.data_dir.resolve()
-    data.mkdir(parents=True, exist_ok=True)
-    trained = data / "trained_wake_words"
+def configure_trainer(data, training_options=()):
     for name in ("personal_samples", "negative_samples"):
         (data / name).mkdir(exist_ok=True)
 
-    command = shlex.join([
-        str(SOURCE / "train_wake_word"), f"--data-dir={data}", f"--samples={args.samples}",
-        f"--training-steps={args.training_steps}", f"--batch-size={args.batch_size}",
-    ])
+    command = shlex.join([str(SOURCE / "train_wake_word"), f"--data-dir={data}", *training_options])
     os.environ.update({
         "DATA_DIR": str(data),
         "WAKEWORD_TRAINER_DATA_DIR": str(data),
         "TATER_WAKE_DATA_DIR": str(data),
-        "TRAINED_WAKE_WORDS_DIR": str(trained),
+        "TRAINED_WAKE_WORDS_DIR": str(data / "trained_wake_words"),
         "TRAIN_CMD": f"source {shlex.quote(str(data / '.venv/bin/activate'))} && {command}",
-        "MWW_CHILD_VOICE_MIX": args.child_voice_mix,
         "TATER_ROCM_PYTHON": rocm_python(),
         # Companion feature extraction and optimization start with CPU wheels.
         "OWW_FORCE_CPU": "1",
@@ -120,7 +123,43 @@ def train_bundle(args):
         "PIP_EXTRA_INDEX_URL": "https://download.pytorch.org/whl/cpu",
     })
 
+
+def reserve_data_directory(data):
     sys.path.insert(0, str(SOURCE))
+    from community_api import acquire_file_slot
+
+    slot = acquire_file_slot(data / "trainer-instance.lock")
+    if slot is None:
+        raise RuntimeError("This data directory is already in use by a Trainer. Choose a separate data directory or stop the other Trainer first.")
+    return slot
+
+
+def serve(args):
+    data = args.data_dir.resolve()
+    with reserve_data_directory(data) as slot:
+        configure_trainer(data)
+        os.set_inheritable(slot.fileno(), True)  # Keep the workspace reserved across exec.
+        os.execv(sys.executable, [
+            sys.executable, "-m", "uvicorn", "trainer_server:app", "--app-dir", str(SOURCE),
+            "--host", args.host, "--port", str(args.port), "--timeout-graceful-shutdown", "20",
+        ])
+
+
+def train_bundle(args):
+    if args.tts == "hybrid":
+        check_gpu()
+    data = args.data_dir.resolve()
+    with reserve_data_directory(data):
+        train_in_workspace(args, data)
+
+
+def train_in_workspace(args, data):
+    trained = data / "trained_wake_words"
+    configure_trainer(data, (
+        f"--samples={args.samples}", f"--training-steps={args.training_steps}", f"--batch-size={args.batch_size}",
+    ))
+    os.environ["MWW_CHILD_VOICE_MIX"] = args.child_voice_mix
+
     from community_api import acquire_file_slot, release_file_slot
     from room_verifier import suggest_reject_phrases
     import trainer_server as server
@@ -172,7 +211,8 @@ def main():
         if not args.phrase or len(args.phrase) > 160 or any(ord(c) < 32 for c in args.phrase):
             parser.error("wake phrase must contain 1–160 printable characters")
     try:
-        {"doctor": lambda _: check_gpu(), "tts-smoke": tts_smoke, "train": train_bundle}[args.command](args)
+        commands = {"serve": serve, "doctor": lambda _: check_gpu(), "tts-smoke": tts_smoke, "train": train_bundle}
+        commands[args.command](args)
         return 0
     except KeyboardInterrupt:
         return 130
