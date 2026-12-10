@@ -7,85 +7,218 @@
   <a href="https://github.com/TaterTotterson/microWakeWord-Trainer-AppleSilicon">Apple Silicon</a> · <a href="https://github.com/TaterTotterson/microWakeWord-Trainer-Nvidia-Docker">NVIDIA Docker</a> · <strong>AMD Docker</strong>
 </p>
 
-# Tater Wake Word Trainer for AMD GPUs
+# Wake Word Trainer for AMD
 
-A Docker build of the Tater Wake Word Trainer for Linux with the existing web UI and command-line training. It reuses the upstream training pipeline, assets, and wake bundle format at a pinned revision of the NVIDIA Docker Trainer. Its commands are `serve`, `doctor`, `tts-smoke`, and `train`.
+Train custom **MicroWakeWord**, **openWakeWord**, and **NanoWakeWord CNN/GRU**
+models on a Linux host with an AMD GPU. Use the web UI to train a phrase,
+compare versions, and copy the wake bundle for your satellites.
 
-## GPU support
+## Wake boundary and on-device verification
 
-The image uses AMD's ROCm 10.2.0 image with PyTorch 2.15.0. It selects the GPU exposed by Docker. Qwen VoiceDesign uses FP16. Voice cloning uses BF16 on supported GPUs. The host needs a Linux kernel and an AMD GPU supported by that ROCm build. Strix Halo (`gfx1151`) is the initial hardware target. Use `doctor` to check other AMD GPUs before starting a training run. See [AMD's ROCm compatibility guidance](https://rocm.docs.amd.com/en/latest/compatibility/compatibility-matrix.html) and [AMD's Ryzen kernel requirements](https://rocm.docs.amd.com/en/latest/reference/system-optimization/rdna3-5.html#required-linux-kernel-version).
+A full **MicroWakeWord (MWW)** training run also trains the **wake boundary**
+model. For English phrases, it also fits an **on-device wake verifier**.
+The Tater wake bundle includes these models when available.
 
-| Stage | Backend |
+- **Wake boundary** finds the end of the wake phrase. In “Hey Tater, turn on
+  the lights,” it helps preserve “turn on the lights” for speech recognition.
+- **On-device wake verifier** checks a detected wake before a compatible
+  satellite opens a voice session. It helps reject sound-alikes and background
+  audio that trigger the wake detector.
+
+**False-wake recordings can improve both MWW and its verifier.** Mark a
+confirmed false wake as negative and train a new version. The Trainer uses
+those clips to help both models reject similar sounds. You can also train
+a new phrase entirely from generated speech. Personal recordings are optional.
+
+## Get started
+
+Use an x86-64 Linux host with Docker, a ROCm-compatible AMD GPU, and its host
+GPU driver. The image includes the training software. It has been tested on
+**Ryzen AI Max+ 395 with Radeon 8060S graphics (Strix Halo)**. For other GPUs,
+check [AMD's ROCm compatibility matrix](https://rocm.docs.amd.com/en/latest/compatibility/compatibility-matrix.html)
+and run the [GPU check](#check-your-gpu).
+
+```bash
+mkdir -p trainer-data
+docker run -d --name tater-amd-trainer --init --stop-timeout=30 \
+  --device=/dev/kfd --device=/dev/dri --shm-size=2g \
+  -p 8789:8789 \
+  --mount "type=bind,src=$(pwd)/trainer-data,dst=/data" \
+  ghcr.io/tatertotterson/microwakeword-amd:latest
+```
+
+Open [localhost:8789](http://localhost:8789) on the Docker host, or use its LAN
+address and port `8789` from another device.
+
+The first training run downloads models and datasets into `trainer-data`.
+Use a drive with space for those files and your saved versions. Update by
+pulling the image and recreating the container with the same data mount.
+For a fixed version, choose a tag from
+[Releases](https://github.com/TaterTotterson/microWakeWord-Trainer-AMD-Docker/releases).
+
+Use `docker logs -f tater-amd-trainer` to see the server log. To stop and
+reopen the Trainer, use `docker stop tater-amd-trainer` and
+`docker start tater-amd-trainer`.
+
+## Train your first word
+
+1. Choose **Create a wake word**, then enter the phrase and language.
+2. Select the detectors you want and add any optional recordings or
+   **Phrases to reject**. Follow **More → Pocket setup** if you want Pocket
+   voice cloning.
+3. Start training and follow its progress in the web UI.
+4. Open **Results & JSON** to review the quality report and copy your links.
+
+Use **Train a new version** to refine a saved word. Version-specific links
+stay tied to their training run. The live links follow whichever saved
+version you make live. If you only need to update the boundary model and
+have the saved training data, choose **Retrain boundary only**.
+
+## Use your models with Tater or Home Assistant
+
+Manage your satellites and their wake words in
+[Tater](https://github.com/TaterTotterson/Tater). The
+[Home Assistant Satellites bridge](https://github.com/TaterTotterson/Tater-Home-Assistant-Satellites)
+connects compatible satellites to Home Assistant Assist and lets you manage
+their wake words there.
+
+| Satellite firmware | Hardware | Wake detectors |
+| --- | --- | --- |
+| [Tater Native Firmware](https://github.com/TaterTotterson/Tater-Native-Firmware) | Voice PE, Satellite1, ReSpeaker XVF3800, S3-BOX-3, and original M5Stack Atom Echo (experimental) | MicroWakeWord |
+| [Tater Echo Firmware](https://github.com/TaterTotterson/Tater-Echo-Firmware) | Supported Echo, Dot, Show, and Spot devices | MicroWakeWord, openWakeWord, NanoWakeWord, and dual modes |
+| [Tater Linux Satellite](https://github.com/TaterTotterson/Tater-Linux-Satellite) | Linux hosts | MicroWakeWord, openWakeWord, NanoWakeWord, and dual modes |
+| [Tater SAT1 RPi](https://github.com/TaterTotterson/Tater-SAT1-RPi) | Satellite1 HAT with Raspberry Pi | MicroWakeWord, openWakeWord, NanoWakeWord, and dual modes |
+| [Tater ThirdReality Voice Firmware](https://github.com/TaterTotterson/Tater-ThirdReality-Voice-Firmware) | ThirdReality Voice & Music Assistant (S420) | MicroWakeWord, openWakeWord, NanoWakeWord, and dual modes |
+
+Check your firmware's hardware list for boundary and verifier support. For
+dual mode, train MWW and either openWakeWord (OWW) or NanoWakeWord (NWW).
+NanoWakeWord offers CNN and GRU models. Both selected detectors must agree
+before the satellite wakes.
+
+### Which JSON link to use
+
+| Link | Where it goes |
 | --- | --- |
-| Qwen TTS in hybrid mode | ROCm PyTorch |
-| Pocket/Piper TTS and speech quality checks | CPU |
-| microWakeWord, wake boundary, and verifier | CPU TensorFlow / LiteRT |
-| openWakeWord and NanoWakeWord CNN/GRU | ROCm PyTorch for model training when the GPU is visible. CPU ONNX for feature extraction. |
+| **Tater bundle JSON** (`.wake-bundle.json`) | Tater or the Home Assistant bridge. It contains the available detectors, boundary, and verifier for the word. |
+| **ESPHome JSON** (`.esphome.json`) | ESPHome's `micro_wake_word` configuration. Train MWW to export this link. |
 
-The Trainer falls back to CPU model training when it cannot see a ROCm GPU. Set `AMD_WAKE_TRAIN_DEVICE=cpu` to select the CPU explicitly. ROCm model training uses separate Python environments in the data directory and reuses existing CPU feature caches.
+Set **Trainer public URL** to an address your satellites can reach, such as
+`http://192.168.1.50:8789`. Keep the Trainer reachable while using its links,
+or host the JSON and its referenced model files at reachable URLs.
+See the [bridge's wake-word setup guide](https://github.com/TaterTotterson/Tater-Home-Assistant-Satellites/blob/main/docs/user-guide.md#configure-wake-words).
 
-## Get the Docker image
+If your satellite reports an active on-device verifier and it's working well,
+you can turn off the offloaded speech-to-text (STT) wake check in Tater or
+the bridge to avoid running two checks.
 
-```sh
-docker pull ghcr.io/tatertotterson/microwakeword-amd:latest
+## Improve a word with recordings
+
+Enable wake and close-miss capture in Tater or the bridge and set **Trainer
+App URL** to the Trainer's LAN address. In **Captures**, play the clips and
+check which word they belong to.
+
+- **Add positive** keeps a genuine recording of the wake phrase.
+- **Mark negative** keeps a false wake caused by a different phrase or sound.
+- **Discard** removes a clip from the capture list.
+
+Use **Samples** to import or trim recordings. Uploading clips works without
+pairing. Pair the optional **Auto-training link** if you want new models
+published back to Tater or the bridge automatically.
+[Trainer-link guide](https://github.com/TaterTotterson/Tater-Home-Assistant-Satellites/blob/main/docs/user-guide.md#link-the-wake-word-trainer)
+
+## Data and advanced setup
+
+The host folder mounted at `/data` holds recordings, settings, cached
+datasets, model files, and saved versions. Back up that folder to keep
+your work. Use **Data & storage** to see disk use and clear rebuildable caches.
+
+### Advanced command line
+
+The Docker image also supports training without the web UI. Use a separate data
+folder for CLI jobs, or stop the web server before a CLI job uses the same folder.
+
+#### Check your GPU
+
+```bash
 docker run --rm --device=/dev/kfd --device=/dev/dri \
   ghcr.io/tatertotterson/microwakeword-amd:latest doctor
 ```
 
-For a fixed version, use the image tag listed on the [releases page](https://github.com/TaterTotterson/microWakeWord-Trainer-AMD-Docker/releases).
-To build locally, run `docker build -t tater-wakeword-trainer-amd:dev .`.
+A successful check prints the GPU name and **FP16 self-test passed**. If it
+fails, check the host driver and device mappings. Strix Halo users can check
+[AMD's Ryzen kernel guidance](https://rocm.docs.amd.com/en/latest/reference/system-optimization/rdna3-5.html#required-linux-kernel-version).
+See [AMD's Docker GPU setup](https://rocm.docs.amd.com/en/latest/install/docker-containers.html)
+for device access and permissions.
 
-## Run the web UI
+To test Qwen speech generation, run the following. The first test downloads
+the Qwen voice-design model and saves two WAVs in `trainer-cli-data/tts-smoke`.
 
-`serve` is the default command. Use a persistent data directory for recordings, model caches, and bundles.
-
-```sh
-mkdir -p ./data
-docker run -d --name tater-amd-trainer --init --stop-timeout=30 \
-  --device=/dev/kfd --device=/dev/dri --shm-size=2g -p 8789:8789 \
-  --mount "type=bind,src=$(pwd)/data,dst=/data" \
-  ghcr.io/tatertotterson/microwakeword-amd:latest
-```
-
-Open [localhost:8789](http://localhost:8789) on the Docker host, or use the host's IP address from another device on the LAN. Use `serve --help` for the bind address and port options. Pocket setup and community worker controls are available in **More**.
-
-Standalone `train` and `serve` each reserve their data directory. Stop the server before running a standalone CLI training job with the same directory, or give the CLI a separate data mount.
-
-## Generate a short GPU test
-
-For a short Qwen test, mount a dedicated data directory. The first run downloads the public Qwen voice-design model and writes sample WAVs into `tts-smoke/`.
-
-```sh
-mkdir -p ./data
+```bash
+mkdir -p trainer-cli-data
 docker run --rm --device=/dev/kfd --device=/dev/dri --shm-size=2g \
-  --mount "type=bind,src=$(pwd)/data,dst=/data" \
+  --mount "type=bind,src=$(pwd)/trainer-cli-data,dst=/data" \
   ghcr.io/tatertotterson/microwakeword-amd:latest tts-smoke "Hey Tater" --clips 2
 ```
 
-The examples use Docker's container root. To write files as your host user, add `--user "$(id -u):$(id -g)"`, `--group-add "$(stat -c %g /dev/kfd)"`, and `-e HOME=/data`. Add the render device's group as well if its group differs.
+#### Train without the web UI
 
-## Train a wake bundle
+For Pocket cloning, accept the [Pocket model agreement](https://huggingface.co/kyutai/pocket-tts)
+and export `HF_TOKEN` in your shell. The example passes the variable through
+to Docker.
 
-Hybrid mode uses Qwen, Pocket, and Piper. For Pocket cloning, accept the [Pocket model terms](https://huggingface.co/kyutai/pocket-tts) and set `HF_TOKEN` in your shell before passing it to Docker. Sample recordings are optional. The Trainer reads `/data/personal_samples` and `/data/negative_samples` when those folders contain recordings.
-
-```sh
+```bash
+mkdir -p trainer-cli-data
 docker run --rm --init --device=/dev/kfd --device=/dev/dri --shm-size=2g \
-  --mount "type=bind,src=$(pwd)/data,dst=/data" -e HF_TOKEN \
+  --mount "type=bind,src=$(pwd)/trainer-cli-data,dst=/data" -e HF_TOKEN \
   ghcr.io/tatertotterson/microwakeword-amd:latest train "Hey Tater"
 ```
 
-This runs all four detector stages. Use `--models mww` for the MicroWakeWord bundle with boundary and verifier training. The verifier is exported when training produces a usable profile for the phrase. Use `--tts piper` for CPU speech generation. To run every stage on the CPU, also pass `-e AMD_WAKE_TRAIN_DEVICE=cpu` to Docker. Other options include `--samples`, `--training-steps`, `--language`, and repeatable `--reject` phrases. See `train --help`.
+The default trains all four detectors and writes bundles to
+`trainer-cli-data/trained_wake_words`. Optional recordings go in
+`trainer-cli-data/personal_samples` and `trainer-cli-data/negative_samples`.
 
-MicroWakeWord evaluates the full validation and background-audio sets in batches of 64 to limit peak system RAM.
+| Option | What it does |
+| --- | --- |
+| `--models mww` | Train MWW and its boundary and verifier stages. Use `--models mww oww` to include openWakeWord. |
+| `--language en` | Set the language for the wake phrase. |
+| `--reject "Hey Tailor"` | Supply a similar phrase to reject. Repeat for multiple phrases. |
+| `--tts piper` | Use CPU speech generation. Also pass `-e AMD_WAKE_TRAIN_DEVICE=cpu` before the image name to run detector training on the CPU. |
+| `--samples`, `--training-steps` | Override the generated sample count or training steps. |
 
-Bundles are written beneath `/data/trained_wake_words`. The first training run downloads training datasets and models into the mounted directory. Subsequent runs reuse them. Use separate runtime directories for this image and the CUDA Trainer so their Python environments stay separate.
+Run `docker run --rm ghcr.io/tatertotterson/microwakeword-amd:latest train --help`
+to list every training option. Use `serve --help` for web server options.
 
-## Verified on Strix Halo
+#### GPU and storage details
 
-On a Ryzen AI Max+ 395 with Radeon 8060S graphics, the built image passed the ROCm FP16 check and generated two 24 kHz Qwen WAVs. The upstream microWakeWord environment passed its dependency check, and CPU TensorFlow ran an optimizer step and the verifier's acoustic model. Other AMD GPUs may work with this ROCm build. Run `doctor` on your hardware before starting training.
+- **ROCm GPU** runs Qwen TTS and model training for openWakeWord and NanoWakeWord
+  CNN/GRU when the GPU is available. The companion detectors fall back to CPU
+  training when ROCm is unavailable.
+- **CPU** runs MicroWakeWord, wake-boundary and verifier training, speech
+  quality checks, Pocket and Piper TTS, and ONNX feature extraction. MicroWakeWord
+  validates in batches to limit peak RAM use.
+- Keep separate data directories for the AMD and NVIDIA images. Each image
+  installs its own training environments and can reuse its cached data.
 
-Short ROCm training tests on the same GPU completed optimizer steps for openWakeWord and NanoWakeWord CNN and GRU. All three exported standalone ONNX models that ran with CPU ONNX Runtime.
+The commands use the container's default user. To run as your Linux user, add
+`--user "$(id -u):$(id -g)"`, `--group-add "$(stat -c %g /dev/kfd)"`, and
+`-e HOME=/data` before the image name. Add the render device's group too if it
+differs.
 
-## Source and license
+## Community training
 
-The Dockerfile checks out a fixed [Tater NVIDIA Docker Trainer](https://github.com/TaterTotterson/microWakeWord-Trainer-Nvidia-Docker/tree/cae1e8f96756953374c9b71a16988160d6e5c9d7) commit and applies the ROCm, web UI, and community publishing patches. The upstream project provides model credits and asset notices. This repository is licensed under the GNU AGPL v3. See [LICENSE](LICENSE).
+Browse the [Tater Wake Words catalog](https://taterwakewords.com/) or request
+a phrase in [Tater Wake Words on GitHub](https://github.com/TaterTotterson/Tater-Wake-Words).
+To contribute training time, [request collaborator access](https://github.com/TaterTotterson/Tater-Wake-Words/issues/new),
+then connect GitHub in **More → Community training**.
+[Community training guide](https://github.com/TaterTotterson/microWakeWord-Trainer-Nvidia-Docker/blob/main/docs/community-training.md)
+
+## License and credits
+
+The Dockerfile builds on ROCm 10.2 and a pinned revision of the
+[NVIDIA Docker Trainer](https://github.com/TaterTotterson/microWakeWord-Trainer-Nvidia-Docker/tree/cae1e8f96756953374c9b71a16988160d6e5c9d7),
+with AMD GPU, web UI, and community publishing patches. Build from this checkout
+with `docker build -t tater-wakeword-trainer-amd:dev .`.
+
+- [What's New](WHATS_NEW.md)
+- [Upstream credits and model notices](https://github.com/TaterTotterson/microWakeWord-Trainer-Nvidia-Docker/blob/main/docs/advanced.md#credits)
+- [GNU Affero General Public License v3.0](LICENSE)
