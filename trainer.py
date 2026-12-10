@@ -12,12 +12,45 @@ import sys
 import tempfile
 
 SOURCE = Path("/opt/trainer")
+COMPANIONS = Path("/opt/trainer-companions")
 ROCM_PYTHON_PATH = Path(__file__).with_name("rocm-python")
 MODELS = ("mww", "oww", "nww-cnn", "nww-gru")
 
 
 def rocm_python():
     return ROCM_PYTHON_PATH.read_text(encoding="utf-8").strip()
+
+
+def configure_companion_training(data):
+    policy = os.environ.get("AMD_WAKE_TRAIN_DEVICE", "auto")
+    if policy not in ("auto", "cpu"):
+        raise RuntimeError("AMD_WAKE_TRAIN_DEVICE must be auto or cpu.")
+    if policy == "auto":
+        probe = subprocess.run([
+            rocm_python(), "-c",
+            "import torch; raise SystemExit(0 if torch.version.hip and torch.cuda.is_available() else 1)",
+        ], capture_output=True)
+        if probe.returncode == 0:
+            os.environ.update({
+                "TATER_COMPANION_ROCM_PYTHON": rocm_python(),
+                "TATER_OWW_TRAINER_DIR": str(COMPANIONS / "openwakeword"),
+                "TATER_NWW_TRAINER_DIR": str(COMPANIONS / "nanowakeword"),
+                "OWW_VENV_DIR": str(data / "openwakeword" / ".venv-rocm"),
+                "NWW_VENV_DIR": str(data / "nanowakeword" / ".venv-rocm"),
+                "OWW_FORCE_CPU": "",
+                "NWW_FORCE_CPU": "",
+                "OWW_TORCH_CUDA": "",
+                "NWW_TORCH_CUDA": "",
+                "NWW_TORCH_DEVICE": "cuda",
+                "OWW_FEATURE_DEVICE": "cpu",
+                "NWW_FEATURE_DEVICE": "cpu",
+                "OWW_PIPER_DEVICE": "cpu",
+            })
+            print("openWakeWord and NanoWakeWord model training: ROCm GPU", flush=True)
+            return
+    os.environ.pop("TATER_COMPANION_ROCM_PYTHON", None)
+    os.environ.update({"OWW_FORCE_CPU": "1", "NWW_FORCE_CPU": "1", "NWW_TORCH_DEVICE": "cpu"})
+    print("openWakeWord and NanoWakeWord model training: CPU", flush=True)
 
 
 def check_gpu():
@@ -117,11 +150,9 @@ def configure_trainer(data, training_options=()):
         "TRAINED_WAKE_WORDS_DIR": str(data / "trained_wake_words"),
         "TRAIN_CMD": f"source {shlex.quote(str(data / '.venv/bin/activate'))} && {command}",
         "TATER_ROCM_PYTHON": rocm_python(),
-        # Companion feature extraction and optimization start with CPU wheels.
-        "OWW_FORCE_CPU": "1",
-        "NWW_FORCE_CPU": "1",
         "PIP_EXTRA_INDEX_URL": "https://download.pytorch.org/whl/cpu",
     })
+    configure_companion_training(data)
 
 
 def reserve_data_directory(data):

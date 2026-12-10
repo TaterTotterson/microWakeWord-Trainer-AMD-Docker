@@ -1,0 +1,174 @@
+diff --git a/scripts/train_openwakeword.py b/scripts/train_openwakeword.py
+index 796fa90..d79dfe9 100755
+--- a/scripts/train_openwakeword.py
++++ b/scripts/train_openwakeword.py
+@@ -724,9 +724,8 @@ def train_verifier(args: argparse.Namespace, base_model: Path, model_name: str)
+         return
+ 
+     output = Path(args.export_dir).resolve() / f"{model_name}_verifier.pkl"
+-    cmd = [
+-        sys.executable,
+-        str(ROOT_DIR / "scripts" / "train_verifier.py"),
++    cmd = companion_command(
++        ROOT_DIR / "scripts" / "train_verifier.py",
+         "--base-model",
+         str(base_model),
+         "--positive-dir",
+@@ -735,7 +734,7 @@ def train_verifier(args: argparse.Namespace, base_model: Path, model_name: str)
+         str(negative_dir),
+         "--output",
+         str(output),
+-    ]
++    )
+     run(cmd)
+ 
+ 
+@@ -765,9 +764,8 @@ def run_calibration(
+ 
+     report_path = clip_root / f"{model_name}.calibration.json"
+ 
+-    cmd = [
+-        sys.executable,
+-        str(ROOT_DIR / "scripts" / "calibrate_model.py"),
++    cmd = companion_command(
++        ROOT_DIR / "scripts" / "calibrate_model.py",
+         "--model",
+         str(onnx_path),
+         "--framework",
+@@ -788,7 +786,7 @@ def run_calibration(
+         str(args.calibration_min_positive_recall),
+         "--max-generated-false-positive-rate",
+         str(args.calibration_max_generated_false_positive_rate),
+-    ]
++    )
+     if args.calibration_retries > 0:
+         cmd.append("--mine-corrective-negatives")
+     for directory in positive_dirs:
+@@ -988,7 +986,7 @@ def calibrate_and_select_model(
+         )
+         try:
+             run_training_with_cpu_fallback(
+-                [sys.executable, str(train_py), "--training_config", str(retry_path), "--train_model"],
++                companion_command(train_py, "--training_config", str(retry_path), "--train_model"),
+                 env=env,
+                 expected_onnx=expected_onnx,
+             )
+@@ -1026,6 +1024,13 @@ def calibrate_and_select_model(
+         log(f"Selected openWakeWord quality attempt {best_attempt} (0 is the initial model)")
+ 
+ 
++def companion_command(script: Path, *args: str) -> list[str]:
++    command = [sys.executable]
++    if os.environ.get("TATER_COMPANION_ROCM_PYTHON"):
++        command.append("/opt/amd-trainer/companion-runtime.py")
++    return [*command, str(script), *args]
++
++
+ def log_torch_devices() -> None:
+     try:
+         import torch
+@@ -1273,7 +1278,7 @@ def main() -> int:
+     )
+ 
+     if not args.skip_generate:
+-        run([sys.executable, str(train_py), "--training_config", str(config_path), "--generate_clips"], env=env)
++        run(companion_command(train_py, "--training_config", str(config_path), "--generate_clips"), env=env)
+         generate_custom_negative_clips(args, config, output_dir, model_name)
+     reviewed_dir, reviewed_count = stage_reviewed_negative_clips(
+         output_dir,
+@@ -1282,7 +1287,7 @@ def main() -> int:
+     )
+     if not args.skip_augment:
+         normalize_generated_clip_sample_rates(output_dir, model_name)
+-        run([sys.executable, str(train_py), "--training_config", str(config_path), "--augment_clips"], env=env)
++        run(companion_command(train_py, "--training_config", str(config_path), "--augment_clips"), env=env)
+ 
+     custom_train_dir = clip_root / "custom_negative_train"
+     custom_feature = clip_root / "custom_negative_features_train.npy"
+@@ -1319,12 +1324,12 @@ def main() -> int:
+             for path in missing_features:
+                 log(f"  {path}")
+             normalize_generated_clip_sample_rates(output_dir, model_name)
+-            run([sys.executable, str(train_py), "--training_config", str(config_path), "--augment_clips"], env=env)
++            run(companion_command(train_py, "--training_config", str(config_path), "--augment_clips"), env=env)
+ 
+         expected_onnx = output_dir / f"{model_name}.onnx"
+         quarantine_existing_training_exports(expected_onnx)
+         run_training_with_cpu_fallback(
+-            [sys.executable, str(train_py), "--training_config", str(config_path), "--train_model"],
++            companion_command(train_py, "--training_config", str(config_path), "--train_model"),
+             env=env,
+             expected_onnx=expected_onnx,
+         )
+diff --git a/train_openwakeword.sh b/train_openwakeword.sh
+index b7895df..cff1a6f 100755
+--- a/train_openwakeword.sh
++++ b/train_openwakeword.sh
+@@ -53,7 +53,10 @@ NEGATIVE_DIR="${OWW_NEGATIVE_DIR:-$DATA_ROOT/negative_samples}"
+ FEATURE_BANK_DIR="${OWW_FEATURE_BANK_DIR:-$ASSET_DIR}"
+ VENV_DIR="${OWW_VENV_DIR:-$DATA_ROOT/.venv}"
+ PIPER_REPO_URL="${OWW_PIPER_REPO_URL:-https://github.com/TaterTotterson/piper-sample-generator.git}"
+-if [[ -n "${OWW_PYTHON_BIN:-}" ]]; then
++if [[ -n "${TATER_COMPANION_ROCM_PYTHON:-}" ]]; then
++  source /opt/amd-trainer/companion-rocm-env.sh
++  PYTHON_BIN="$TATER_COMPANION_ROCM_PYTHON"
++elif [[ -n "${OWW_PYTHON_BIN:-}" ]]; then
+   PYTHON_BIN="$OWW_PYTHON_BIN"
+ elif command -v python3.12 >/dev/null 2>&1; then
+   PYTHON_BIN="$(command -v python3.12)"
+@@ -75,7 +78,9 @@ TRAIN_REQUIREMENTS_KEY="$(cksum "$ROOT_DIR/requirements-train.txt" | awk '{print
+ ONNX_RUNTIME_VERSION="${OWW_ONNX_RUNTIME_VERSION:-1.22.0}"
+ FEATURE_DEVICE="${OWW_FEATURE_DEVICE:-cpu}"
+ TRAIN_DEPS_KEY="cpu:${FEATURE_DEVICE}:ort-${ONNX_RUNTIME_VERSION}:${TRAIN_REQUIREMENTS_KEY}"
+-if [[ -n "${OWW_TORCH_CUDA:-}" && "${OWW_FORCE_CPU:-0}" != "1" ]]; then
++if [[ -n "${TATER_COMPANION_ROCM_PYTHON:-}" ]]; then
++  TRAIN_DEPS_KEY="$(rocm_companion_key):$TRAIN_DEPS_KEY"
++elif [[ -n "${OWW_TORCH_CUDA:-}" && "${OWW_FORCE_CPU:-0}" != "1" ]]; then
+   TRAIN_DEPS_KEY="${OWW_TORCH_VERSION:-2.6.0}+${OWW_TORCH_CUDA}:${FEATURE_DEVICE}:ort-${ONNX_RUNTIME_VERSION}:${TRAIN_REQUIREMENTS_KEY}"
+ fi
+ 
+@@ -120,7 +125,11 @@ esac
+ 
+ if [[ ! -x "$PY" ]]; then
+   echo "Creating training venv: $VENV_DIR"
+-  "$PYTHON_BIN" -m venv "$VENV_DIR"
++  if [[ -n "${TATER_COMPANION_ROCM_PYTHON:-}" ]]; then
++    "$PYTHON_BIN" -m venv --system-site-packages "$VENV_DIR"
++  else
++    "$PYTHON_BIN" -m venv "$VENV_DIR"
++  fi
+ fi
+ 
+ # shellcheck disable=SC1091
+@@ -228,7 +237,9 @@ PY
+ 
+ if [[ ! -f "$VENV_DIR/.train_deps_installed" || "$(cat "$VENV_DIR/.train_deps_key" 2>/dev/null || true)" != "$TRAIN_DEPS_KEY" ]]; then
+   "$PY" -m pip install -U pip setuptools wheel
+-  if [[ -n "${OWW_TORCH_CUDA:-}" && "${OWW_FORCE_CPU:-0}" != "1" ]]; then
++  if [[ -n "${TATER_COMPANION_ROCM_PYTHON:-}" ]]; then
++    install_rocm_companion_requirements "$PY" "$VENV_DIR" "$ROOT_DIR/requirements-train.txt"
++  elif [[ -n "${OWW_TORCH_CUDA:-}" && "${OWW_FORCE_CPU:-0}" != "1" ]]; then
+     install_cuda_torch
+     FILTERED_REQUIREMENTS="$(write_filtered_train_requirements)"
+     "$PY" -m pip install -r "$FILTERED_REQUIREMENTS"
+@@ -244,6 +255,10 @@ else
+   echo "Reusing existing training venv"
+ fi
+ 
++if [[ -n "${TATER_COMPANION_ROCM_PYTHON:-}" ]]; then
++  export PIP_CONSTRAINT="$VENV_DIR/requirements-train.rocm-constraints.txt"
++fi
++
+ if ! onnx_runtime_ready; then
+   echo "Repairing ONNX Runtime installation for ${FEATURE_DEVICE} feature extraction"
+   install_onnx_runtime
+@@ -397,4 +412,8 @@ if [[ "${OWW_FORCE_CPU:-0}" == "1" ]]; then
+   TRAIN_ARGS+=(--force-cpu)
+ fi
+ 
+-"$PY" scripts/train_openwakeword.py "${TRAIN_ARGS[@]}"
++if [[ -n "${TATER_COMPANION_ROCM_PYTHON:-}" ]]; then
++  "$PY" /opt/amd-trainer/companion-runtime.py scripts/train_openwakeword.py "${TRAIN_ARGS[@]}"
++else
++  "$PY" scripts/train_openwakeword.py "${TRAIN_ARGS[@]}"
++fi

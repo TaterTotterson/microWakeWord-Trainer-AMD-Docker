@@ -1,0 +1,104 @@
+--- a/training_overview.py
++++ b/training_overview.py
+@@ -9,6 +9,10 @@
+ import time
+ 
+ 
++WAKE_SAMPLE_REQUEST = re.compile(r"\bgenerating\s+(\d+)\s+(?:wake-word\s+samples\b|samples\s+for\b)", re.I)
++DOCKER_RUN_HEADER = re.compile(r"^===== (?:AMD|Nvidia) Docker Training Run =====[ \t]*$", re.M)
++
++
+ PHASES = {
+     "setup": ("Prepare training data", "Set up runtimes and shared datasets"),
+     "speech": ("Generate and check speech", "Create the accepted wake-word samples"),
+@@ -77,7 +81,7 @@
+     if any(word in value for word in ("preparing augmentation datasets", "generating hard-negative", "building wake-end hard negatives",
+                                       "building augmented feature", "reusing augmented feature", "fetching negative datasets")):
+         return "features"
+-    if re.search(r"generating \d+ samples for", value) or any(word in value for word in (
++    if WAKE_SAMPLE_REQUEST.search(value) or any(word in value for word in (
+             "reusing generated samples", "reusing the persistent tts corpus", "reusing the matching age-balanced",
+             "age-balanced samples:", "direct tts corpus plan", "apple voice mix:", "refilling ")):
+         return "speech"
+@@ -95,9 +99,7 @@
+ 
+ def build_overview(data_dir: Path, state: dict, *, log_text: str | None = None) -> dict:
+     saved = read_log(Path(state.get("log_path") or data_dir / "recorder_training.log"), state.get("log_offset", 0)) if log_text is None else log_text
+-    marker = "===== Nvidia Docker Training Run ====="
+-    if marker in saved:
+-        saved = marker + saved.rsplit(marker, 1)[1]
++    saved = DOCKER_RUN_HEADER.split(saved)[-1]
+     # The selected-model header is also retained in the server's live log.
+     # New servers persist phase banners and retain the current run's byte
+     # offset. Legacy servers need their in-memory banners as a fallback.
+@@ -156,17 +158,24 @@
+             status = "failed"
+             detail = "The wake detector was saved. The verifier was unavailable."
+         stages.append({"stage": key, "title": title, "label": detail, "status": status})
+-    match = re.search(r"Generating\s+(\d+)\s+samples for|--samples(?:=|\s+)(\d+)", text)
+-    target = int(next(group for group in match.groups() if group)) if match else None
++    match = WAKE_SAMPLE_REQUEST.search(text) or re.search(r"--samples(?:=|\s+)(\d+)", text)
++    target = int(match.group(1)) if match else None
+     speech_done = succeeded or ("speech" in plan and position > plan.index("speech"))
+-    accepted = target if speech_done and target else wav_count(data_dir / ".wake_word_samples.build" / "final")
++    work_dir = data_dir / "work"
++    final_dir = work_dir / ".wake_word_samples.build" / "final"
++    if not final_dir.is_dir():
++        final_dir = data_dir / ".wake_word_samples.build" / "final"
++    accepted = target if speech_done and target else wav_count(final_dir)
+     ready = re.search(r"Generated (\d+) (?:age-balanced samples|ensemble sample\(s\))", saved)
+     if ready and (target is None or int(ready.group(1)) == target):
+         accepted = target = int(ready.group(1))
+         speech_done = True
+     reused = any(marker in saved for marker in ("Reusing generated samples", "Reusing the persistent TTS corpus", "Reusing the matching age-balanced", "Reusing the matching direct-generated"))
+     if reused:
+-        corpus_count = wav_count(data_dir / "generated_samples")
++        corpus_dir = work_dir / "wake_word_samples"
++        if not corpus_dir.is_dir():
++            corpus_dir = data_dir / "generated_samples"
++        corpus_count = wav_count(corpus_dir)
+         if corpus_count:
+             accepted = target = corpus_count
+             speech_done = True
+--- a/tests/test_training_overview.py
++++ b/tests/test_training_overview.py
+@@ -35,6 +35,39 @@
+         self.assertEqual([s["status"] for s in first["stages"]], ["complete", "running"] + ["pending"] * 6)
+         self.assertEqual(self.snapshot(log_lines=[]), first)
+ 
++    def test_amd_docker_run_counts_accepted_clips_in_its_work_directory(self):
++        final = self.root / "work/.wake_word_samples.build/final"
++        final.mkdir(parents=True)
++        for name in ("0.wav", "1.wav", "unfinished.tmp.wav"):
++            (final / name).touch()
++        raw = final.parent / "raw"
++        raw.mkdir()
++        (raw / "unchecked.wav").touch()
++        self.log = (
++            "===== Nvidia Docker Training Run =====\n"
++            "✓ Training finished (exit_code=0)\n"
++            "===== AMD Docker Training Run =====\n"
++            "===== Generating 50000 wake-word samples (language=en, accent=mixed, tts=hybrid) =====\n"
++        )
++        result = self.snapshot(progress={
++            "stage": "worker", "label": "Pocket generated", "current": 5940, "total": 7500,
++        })
++        self.assertEqual(result["current_stage"], "speech")
++        self.assertEqual(result["completed"], 1)
++        self.assertEqual(result["speech"], {"accepted": 2, "target": 50000, "complete": False, "percent": 0.0})
++
++    def test_reusing_docker_speech_counts_the_committed_corpus(self):
++        corpus = self.root / "work/wake_word_samples"
++        corpus.mkdir(parents=True)
++        (corpus / "1.wav").touch()
++        self.log = (
++            "===== AMD Docker Training Run =====\n"
++            "===== Generating 1 wake-word samples (language=en, accent=mixed, tts=hybrid) =====\n"
++            "✅ Reusing the matching age-balanced TTS corpus\n"
++        )
++        result = self.snapshot()
++        self.assertEqual(result["speech"], {"accepted": 1, "target": 1, "complete": True, "percent": 100.0})
++
+     def test_completed_speech_remains_counted_after_staging_is_removed(self):
+         self.log += "🧪 Building augmented feature sets…\n"
+         result = self.snapshot()

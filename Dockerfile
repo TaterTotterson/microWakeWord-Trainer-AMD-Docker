@@ -1,21 +1,22 @@
 # syntax=docker/dockerfile:1
-ARG ROCM_IMAGE=rocm/pytorch:rocm7.2.4_ubuntu24.04_py3.12_pytorch_release_2.9.1
+ARG ROCM_IMAGE=rocm/pytorch:rocm10.2.0_ubuntu24.04_py3.12_pytorch_release_2.15.0
 FROM ${ROCM_IMAGE}
 
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3.12 python3.12-venv python3.12-dev python-is-python3 \
     git curl wget ca-certificates procps unzip patch nano less ninja-build \
-    build-essential cmake pkg-config libgomp1 ffmpeg sox libsox-fmt-all libsndfile1 espeak-ng \
+    build-essential cmake pkg-config libgomp1 ffmpeg sox libsox-fmt-all libsndfile1 espeak-ng perl \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/amd-trainer
-# Use the PyTorch already supplied by the AMD image. Constrain it during
-# Qwen installation so pip cannot replace it with a different build.
-RUN python3 -c 'import sys, torch; from importlib.metadata import version; from pathlib import Path; assert torch.version.hip; Path("rocm-python").write_text(sys.executable); Path("rocm-constraints.txt").write_text("torch==" + version("torch") + "\n")' \
-    && python3 -m pip install --no-cache-dir -c rocm-constraints.txt \
+# Inherit AMD's PyTorch in a dedicated environment so installing Qwen stays
+# separate from the base image's system packages. Pin the inherited build.
+RUN python3 -m venv --system-site-packages /opt/trainer-rocm \
+    && /opt/trainer-rocm/bin/python -c 'import sys, torch; from importlib.metadata import version; from pathlib import Path; assert torch.version.hip; Path("rocm-python").write_text(sys.executable); Path("rocm-constraints.txt").write_text("torch==" + version("torch") + "\n")' \
+    && /opt/trainer-rocm/bin/python -m pip install --no-cache-dir -c rocm-constraints.txt \
         'qwen-tts==0.1.1' soundfile 'huggingface_hub[hf_xet]<1' \
-    && python3 -c 'import torch; import qwen_tts; assert torch.version.hip'
+    && /opt/trainer-rocm/bin/python -c 'import torch; import qwen_tts; assert torch.version.hip'
 
 # Speech QA uses CTranslate2 and CPU ONNX. It has its own interpreter so
 # its dependencies cannot change the ROCm PyTorch environment.
@@ -33,6 +34,9 @@ RUN git init -q /opt/trainer \
     && git -C /opt/trainer checkout -q --detach FETCH_HEAD \
     && git -C /opt/trainer apply /opt/amd-trainer/rocm.patch
 
+COPY patches/community-publication.patch /opt/amd-trainer/community-publication.patch
+RUN git -C /opt/trainer apply /opt/amd-trainer/community-publication.patch
+
 COPY patches/web-ui.patch /opt/amd-trainer/web-ui.patch
 RUN git -C /opt/trainer apply /opt/amd-trainer/web-ui.patch \
     && apt-get update && apt-get install -y --no-install-recommends gh \
@@ -40,9 +44,44 @@ RUN git -C /opt/trainer apply /opt/amd-trainer/web-ui.patch \
     && /opt/trainer-qa/bin/python -m pip install --no-cache-dir \
         'uvicorn[standard]==0.30.6' 'onnx-asr[hub]>=0.12.0,<1' 'onnxruntime>=1.18,<1.27'
 
+COPY patches/training-progress.patch /opt/amd-trainer/training-progress.patch
+RUN git -C /opt/trainer apply /opt/amd-trainer/training-progress.patch
+
+COPY patches/wake-quality.patch /opt/amd-trainer/wake-quality.patch
+COPY patches/openwakeword-quality.patch /opt/trainer/openwakeword-quality.patch
+RUN git -C /opt/trainer apply /opt/amd-trainer/wake-quality.patch
+
+COPY patches/version-history.patch /opt/amd-trainer/version-history.patch
+RUN git -C /opt/trainer apply /opt/amd-trainer/version-history.patch
+
+# Share the speech QA update while the upstream Trainer revision is pinned.
+COPY patches/kaldi-tts-qa.patch /opt/amd-trainer/kaldi-tts-qa.patch
+RUN if ! git -C /opt/trainer apply --reverse --check /opt/amd-trainer/kaldi-tts-qa.patch 2>/dev/null; then \
+      git -C /opt/trainer apply /opt/amd-trainer/kaldi-tts-qa.patch; \
+    fi
+
+# train_wake_word launches this upstream shell script directly.
+RUN chmod a+x /opt/trainer/cli/wake_word_sample_trainer
+
+# Bake the upstream trainer's pinned MicroWakeWord source and the validation
+# patch into the image. Existing editable checkouts in /data stay intact.
+COPY patches/microwakeword-validation.patch /opt/amd-trainer/microwakeword-validation.patch
+RUN revision="$(cat /opt/trainer/cli/microwakeword_revision)" \
+    && git init -q /opt/trainer-microwakeword \
+    && git -C /opt/trainer-microwakeword fetch -q --depth=1 https://github.com/TaterTotterson/micro-wake-word.git "${revision}" \
+    && git -C /opt/trainer-microwakeword checkout -q --detach FETCH_HEAD \
+    && git -C /opt/trainer-microwakeword apply /opt/amd-trainer/microwakeword-validation.patch
+
+# Extend the pinned companion launchers for ROCm. Their separate venvs
+# inherit the image's PyTorch and keep ONNX feature extraction on the CPU.
+COPY install-companion-trainers.sh companion-rocm-env.sh companion-runtime.py /opt/amd-trainer/
+COPY patches/openwakeword-rocm.patch patches/nanowakeword-rocm.patch /opt/amd-trainer/
+RUN bash /opt/amd-trainer/install-companion-trainers.sh
+
 COPY trainer.py /opt/amd-trainer/trainer.py
 COPY LICENSE /opt/amd-trainer/LICENSE
 ENV PYTHONUNBUFFERED=1 DATA_DIR=/data REC_VENV_DIR=/opt/trainer-qa
+ENV PYTHONPATH=/opt/trainer-microwakeword
 WORKDIR /data
 EXPOSE 8789
 ENTRYPOINT ["/opt/trainer-qa/bin/python", "/opt/amd-trainer/trainer.py"]

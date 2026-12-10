@@ -1,0 +1,782 @@
+diff --git a/cli/calibrate_detector.py b/cli/calibrate_detector.py
+--- a/cli/calibrate_detector.py
++++ b/cli/calibrate_detector.py
+@@ -16,7 +16,7 @@
+ import numpy as np
+ import yaml
+ 
+-DEFAULT_WINDOW_SIZES = [5, 6, 7]
++DEFAULT_WINDOW_SIZES = [3, 4, 5, 6, 7]
+ DEFAULT_TARGET_FAPH = float(os.environ.get("MWW_CALIBRATION_TARGET_FAPH", "0.25"))
+ DEFAULT_COOLDOWN_SLICES = int(os.environ.get("MWW_CALIBRATION_COOLDOWN_SLICES", "25"))
+ DEFAULT_POSITIVE_SKIP_SLICES = int(
+@@ -192,6 +192,8 @@
+     candidates: list[dict[str, float]],
+     target_faph: float,
+     recall_margin: float = DEFAULT_RECALL_MARGIN,
++    *,
++    prefer_quality_tiers: bool = True,
+ ) -> tuple[dict[str, float], float]:
+     if not candidates:
+         raise ValueError("at least one calibration candidate is required")
+@@ -209,6 +211,19 @@
+             if candidate["false_accepts_per_hour"] <= limit + 1e-9:
+                 return index
+         return len(fallback_limits)
++
++    if prefer_quality_tiers:
++        # Search the rated operating points before applying the narrow recall
++        # margin. An extra fraction of recall should not hide a passing point.
++        for recall_min, faph_max in ((0.95, target_faph), (0.90, max(1.0, target_faph))):
++            within_grade = [
++                row for row in candidates
++                if row["recall"] >= recall_min
++                and row["false_accepts_per_hour"] <= faph_max + 1e-9
++            ]
++            if within_grade:
++                candidates = within_grade
++                break
+ 
+     # Preserve recall across tiers too: a cutoff that never wakes must not win
+     # simply because it has zero false accepts.
+@@ -340,7 +355,7 @@
+         for directory in ("validation", "validation_ambient", "testing", "testing_ambient")
+         for path in sorted((Path(feature.get("features_dir", "")) / directory).rglob("*")) if path.is_file()
+     ]
+-    payload["policy"] = "near-miss-calibration-v1"
++    payload["policy"] = "quality-tier-calibration-v2" if args.include_near_misses else "near-miss-calibration-v1"
+     payload["stream_reset_policy"] = STREAM_RESET_POLICY
+     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+ 
+@@ -471,6 +486,7 @@
+             window_candidates,
+             args.target_faph,
+             args.recall_margin,
++            prefer_quality_tiers=args.include_near_misses,
+         )
+         best_by_window.append(best_window)
+         print(
+@@ -487,6 +503,7 @@
+         candidates,
+         args.target_faph,
+         args.recall_margin,
++        prefer_quality_tiers=args.include_near_misses,
+     )
+     if best["false_accepts_per_hour"] > args.target_faph + 1e-9:
+         print(
+diff --git a/cli/wake_word_sample_trainer b/cli/wake_word_sample_trainer
+--- a/cli/wake_word_sample_trainer
++++ b/cli/wake_word_sample_trainer
+@@ -666,7 +666,7 @@
+       --include-near-misses --reuse-matching \
+       --target-faph "${MWW_CALIBRATION_TARGET_FAPH:-0.25}" \
+       --recall-margin "${MWW_CALIBRATION_RECALL_MARGIN:-0.005}" \
+-      --window-sizes "${MWW_CALIBRATION_WINDOW_SIZES:-5,6,7}" \
++      --window-sizes "${MWW_CALIBRATION_WINDOW_SIZES:-3,4,5,6,7}" \
+       --cutoff-min "${MWW_CALIBRATION_CUTOFF_MIN:-0.90}" \
+       --cutoff-max "${MWW_CALIBRATION_CUTOFF_MAX:-1.00}"
+ }
+@@ -863,6 +863,7 @@
+ export WAKE_WORD_TITLE LANGUAGE JSON_PATH="${json_path}" TFLITE_FILENAME="${tflite_filename}" CALIBRATION_PATH="${calibration_path}" BOUNDARY_CALIBRATION_PATH="${boundary_calibration_path}"
+ echo "📦 Packaging final model artifacts…"
+ "${PYTHON_BIN:-python}" - <<'PY'
++import hashlib
+ import json
+ import os
+ from pathlib import Path
+@@ -887,6 +888,12 @@
+         )
+     except Exception as exc:
+         print(f"⚠️ Failed to read detector calibration ({exc}); using defaults.")
++
++detector_hash = calibration.get("model_sha256")
++if detector_hash and hashlib.sha256(
++    (json_path.parent / os.environ["TFLITE_FILENAME"]).read_bytes()
++).hexdigest() != detector_hash:
++    raise SystemExit("Detector calibration belongs to a different MicroWakeWord model")
+ 
+ boundary_path = Path(os.environ.get("BOUNDARY_CALIBRATION_PATH", ""))
+ boundary_threshold = 0.80
+diff --git a/openwakeword_stage.py b/openwakeword_stage.py
+--- a/openwakeword_stage.py
++++ b/openwakeword_stage.py
+@@ -25,7 +25,7 @@
+ 
+ 
+ OWW_TRAINER_REPOSITORY = "https://github.com/TaterTotterson/openWakeWord-Trainer.git"
+-OWW_TRAINER_REVISION = "8552177db7a6044e4b701c393ade063dd48dbad5"
++OWW_TRAINER_REVISION = "4bfce98b8dc27b197f149243d99621f1c6d75314"
+ OWW_BUNDLE_SUFFIX = BUNDLE_SUFFIX
+ OWW_METADATA_SUFFIX = ".oww.json"
+ OWW_FEATURE_CACHE_POLICY = "cpu-onnx-v2"
+@@ -95,6 +95,17 @@
+         )
+ 
+ 
++def _apply_companion_quality_patch(root: Path) -> None:
++    patch_file = Path(__file__).with_name("openwakeword-quality.patch")
++    command = ["git", "-C", str(root), "apply"]
++    applied = subprocess.run(
++        [*command, "--reverse", "--check", str(patch_file)],
++        capture_output=True,
++    )
++    if applied.returncode != 0:
++        subprocess.run([*command, str(patch_file)], check=True)
++
++
+ def ensure_openwakeword_trainer(
+     data_dir: Path,
+     *,
+@@ -114,9 +125,11 @@
+         or (Path(data_dir).resolve() / "tools" / "openwakeword-trainer")
+     ).expanduser().resolve()
+     revision_file = root / ".tater-pinned-revision"
++    cache_revision = f"{OWW_TRAINER_REVISION}:{sha256_file(Path(__file__).with_name('openwakeword-quality.patch'))}"
+     if _valid_trainer_root(root):
+         try:
+-            if revision_file.read_text(encoding="utf-8").strip() == OWW_TRAINER_REVISION:
++            if revision_file.read_text(encoding="utf-8").strip() == cache_revision:
++                _apply_companion_quality_patch(root)
+                 return root
+         except OSError:
+             pass
+@@ -125,17 +138,28 @@
+     temp_root = Path(tempfile.mkdtemp(prefix="openwakeword-trainer-", dir=str(root.parent)))
+     checkout = temp_root / "checkout"
+     try:
+-        log("→ Downloading the pinned Tater openWakeWord trainer (first dual-model run only)")
++        cached_ref = subprocess.run(
++            ["git", "-C", str(root), "cat-file", "-e", f"{OWW_TRAINER_REVISION}^{{commit}}"],
++            capture_output=True,
++        )
++        source = str(root) if cached_ref.returncode == 0 else OWW_TRAINER_REPOSITORY
++        log("→ Preparing the pinned Tater openWakeWord trainer")
+         subprocess.run(
+-            ["git", "clone", "--quiet", "--no-checkout", OWW_TRAINER_REPOSITORY, str(checkout)],
++            ["git", "clone", "--quiet", "--no-checkout", source, str(checkout)],
+             check=True,
+         )
++        if source != OWW_TRAINER_REPOSITORY:
++            subprocess.run(
++                ["git", "-C", str(checkout), "remote", "set-url", "origin", OWW_TRAINER_REPOSITORY],
++                check=True,
++            )
+         subprocess.run(
+             ["git", "-C", str(checkout), "checkout", "--quiet", "--detach", OWW_TRAINER_REVISION],
+             check=True,
+         )
++        _apply_companion_quality_patch(checkout)
+         revision_file_in_checkout = checkout / revision_file.name
+-        revision_file_in_checkout.write_text(OWW_TRAINER_REVISION + "\n", encoding="utf-8")
++        revision_file_in_checkout.write_text(cache_revision + "\n", encoding="utf-8")
+         if not _valid_trainer_root(checkout):
+             raise RuntimeError("Pinned openWakeWord trainer checkout is incomplete")
+ 
+@@ -144,7 +168,12 @@
+             shutil.rmtree(backup)
+         if root.exists():
+             root.rename(backup)
+-        checkout.rename(root)
++        try:
++            checkout.rename(root)
++        except OSError:
++            if backup.exists():
++                backup.rename(root)
++            raise
+         if backup.exists():
+             shutil.rmtree(backup)
+     finally:
+diff --git a/trainer_server.py b/trainer_server.py
+--- a/trainer_server.py
++++ b/trainer_server.py
+@@ -78,6 +78,7 @@
+     load_bundle,
+     migrate_legacy_micro_manifest,
+     publish_micro_wake_word,
++    prune_unreferenced_companion_artifacts,
+     publish_wake_verifier,
+     publish_wake_boundary,
+ )
+@@ -88,6 +89,7 @@
+ from voice_mix import normalize_child_voice_mix
+ from wake_word_library import active_word, activate_word, delete_word, list_words, record_run, word_history
+ from wake_word_versions import (
++    install_bundle_artifacts,
+     CurrentVersionError,
+     artifact_path as version_artifact_path,
+     delete_version,
+@@ -894,101 +896,118 @@
+     return moved
+ 
+ 
+-def _sync_trained_wake_word_artifacts() -> None:
+-    """Mirror generated output artifacts into /data/trained_wake_words for live wake-word links."""
++def _sync_trained_wake_word_artifacts(*, completed_metadata: Path | None = None) -> None:
++    """Publish matched detector metadata and companions from a single output."""
+     with DATA_MANAGEMENT_LOCK:
++        if completed_metadata is None and _publication_in_progress():
++            return
+         TRAINED_WAKE_WORDS_DIR.mkdir(parents=True, exist_ok=True)
+-        candidate_jsons: list[Path] = []
+-
+         output_dir = DATA_DIR / "output"
+-        if output_dir.exists():
+-            candidate_jsons.extend(output_dir.rglob("*.json"))
+-
+-        # One-time migration for older root-level outputs.
+-        candidate_jsons.extend(ROOT_DIR.glob("*.json"))
+-
++        if completed_metadata is not None:
++            candidate_jsons = [completed_metadata]
++        else:
++            candidate_jsons = [*output_dir.rglob("*.json"), *ROOT_DIR.glob("*.json")]
++
++        newest = {}
+         for json_path in sorted(candidate_jsons):
+-            if TRAINED_WAKE_WORDS_DIR in json_path.parents:
++            if TRAINED_WAKE_WORDS_DIR in json_path.parents or json_path.name.endswith(".bak.json"):
+                 continue
+             try:
+                 meta = json.loads(json_path.read_text(encoding="utf-8"))
+-            except Exception:
++                if not isinstance(meta, dict):
++                    continue
++                filename = Path(str(meta.get("model") or json_path.with_suffix(".tflite").name)).name
++                tflite_path = json_path.with_name(filename)
++                if not tflite_path.is_file():
++                    tflite_path = json_path.with_suffix(".tflite")
++                if (not tflite_path.is_file() or tflite_path.suffix != ".tflite"
++                        or tflite_path.name.endswith((".boundary.tflite", ".oww.tflite", ".bak.tflite"))):
++                    continue
++                priority = (tflite_path.stat().st_mtime_ns, json_path.stat().st_mtime_ns)
++            except (OSError, ValueError):
+                 continue
+-            if not isinstance(meta, dict):
+-                continue
+-
+-            model_name = str(meta.get("model") or json_path.with_suffix(".tflite").name).strip()
+-            tflite_path = (json_path.parent / Path(model_name).name).resolve()
+-            if not tflite_path.exists():
+-                fallback = json_path.with_suffix(".tflite")
+-                if fallback.exists():
+-                    tflite_path = fallback.resolve()
+-                else:
++            safe_word = json_path.stem
++            if safe_word not in newest or priority > newest[safe_word][0]:
++                newest[safe_word] = (priority, json_path, meta, tflite_path)
++
++        if completed_metadata is not None and not newest:
++            raise RuntimeError("Training finished without a matching detector and metadata file")
++        for safe_word, (priority, json_path, meta, tflite_path) in newest.items():
++            manifest = TRAINED_WAKE_WORDS_DIR / f"{safe_word}{OWW_BUNDLE_SUFFIX}"
++            current = load_bundle(TRAINED_WAKE_WORDS_DIR, safe_word)
++            live_model = TRAINED_WAKE_WORDS_DIR / tflite_path.name
++            if completed_metadata is None and current.get("micro_wake_word"):
++                if published_run_id(DATA_DIR, TRAINED_WAKE_WORDS_DIR, safe_word):
+                     continue
+-
+-            model_destination = TRAINED_WAKE_WORDS_DIR / tflite_path.name
+-            if not model_destination.exists() or tflite_path.stat().st_mtime > model_destination.stat().st_mtime:
+-                shutil.copy2(tflite_path, model_destination)
+-            safe_word = json_path.stem
+-            canonical_path = TRAINED_WAKE_WORDS_DIR / f"{safe_word}{OWW_BUNDLE_SUFFIX}"
+-            if (
+-                not canonical_path.exists()
+-                or json_path.stat().st_mtime > canonical_path.stat().st_mtime
+-                or model_destination.stat().st_mtime > canonical_path.stat().st_mtime
+-            ):
++                if live_model.is_file() and live_model.stat().st_mtime_ns > priority[0]:
++                    continue
++                if (live_model.is_file() and manifest.stat().st_mtime_ns >= priority[1]
++                        and _detector_and_profile_already_published(current, live_model, tflite_path)):
++                    continue
++
++            with tempfile.TemporaryDirectory(prefix=".microwakeword-", dir=TRAINED_WAKE_WORDS_DIR) as directory:
++                staging = Path(directory)
++                if manifest.is_file():
++                    shutil.copy2(manifest, staging / manifest.name)
++                stage_model = staging / tflite_path.name
++                shutil.copy2(tflite_path, stage_model)
++                phrase = str(meta.get("wake_word") or safe_word.replace("_", " "))
+                 publish_micro_wake_word(
+-                    trained_dir=TRAINED_WAKE_WORDS_DIR,
+-                    safe_word=safe_word,
+-                    phrase=str(meta.get("wake_word") or safe_word.replace("_", " ")),
+-                    metadata=meta,
+-                    model_path=model_destination,
++                    trained_dir=staging, safe_word=safe_word, phrase=phrase,
++                    metadata=meta, model_path=stage_model,
+                 )
+-            verifier_source = tflite_path.with_name(f"{safe_word}.verifier.json")
+-            if verifier_source.is_file():
+-                bundle = load_bundle(TRAINED_WAKE_WORDS_DIR, safe_word)
+-                verifier = bundle.get("wake_verifier", {})
+-                detector = bundle.get("micro_wake_word", {})
+-                verifier_destination = TRAINED_WAKE_WORDS_DIR / verifier_source.name
+-                if (not verifier_destination.is_file() or not verifier
+-                        or verifier_source.stat().st_mtime_ns > verifier_destination.stat().st_mtime_ns):
++                verifier_source = tflite_path.with_name(f"{safe_word}.verifier.json")
++                if verifier_source.is_file():
+                     try:
+-                        profile = json.loads(verifier_source.read_text(encoding="utf-8"))
+-                        if profile.get("detector_sha256") == detector.get("model_sha256"):
+-                            publish_wake_verifier(
+-                                trained_dir=TRAINED_WAKE_WORDS_DIR, safe_word=safe_word,
+-                                model_path=verifier_source,
+-                            )
+-                    except (ValueError, OSError, AttributeError):
+-                        pass
+-            boundary_source = tflite_path.with_name(f"{safe_word}.boundary.tflite")
+-            if boundary_source.is_file():
+-                boundary_meta = meta.get("tater_wake_boundary")
+-                if not isinstance(boundary_meta, dict):
+-                    boundary_meta = {}
+-                boundary_destination = TRAINED_WAKE_WORDS_DIR / boundary_source.name
+-                if (
+-                    not boundary_destination.exists()
+-                    or boundary_source.stat().st_mtime > boundary_destination.stat().st_mtime
+-                ):
+-                    shutil.copy2(boundary_source, boundary_destination)
+-                publish_wake_boundary(
+-                    trained_dir=TRAINED_WAKE_WORDS_DIR,
+-                    safe_word=safe_word,
+-                    phrase=str(meta.get("wake_word") or safe_word.replace("_", " ")),
+-                    model_path=boundary_destination,
+-                    metadata={
+-                        "threshold": float(boundary_meta.get("threshold", 0.80)),
+-                        "tensor_arena_size": 64 * 1024,
+-                        "training_strategy": "endpoint_hard_negative_v1",
+-                        "quality_summary": boundary_meta.get("quality_summary", {}),
+-                    },
+-                )
++                        publish_wake_verifier(
++                            trained_dir=staging, safe_word=safe_word, model_path=verifier_source,
++                        )
++                    except ValueError as error:
++                        _append_train_log(f"⚠️ Skipping mismatched wake verifier for {safe_word}: {error}")
++                boundary_source = tflite_path.with_name(f"{safe_word}.boundary.tflite")
++                if boundary_source.is_file():
++                    stage_boundary = staging / boundary_source.name
++                    shutil.copy2(boundary_source, stage_boundary)
++                    boundary_meta = meta.get("tater_wake_boundary")
++                    if not isinstance(boundary_meta, dict):
++                        boundary_meta = {}
++                    publish_wake_boundary(
++                        trained_dir=staging, safe_word=safe_word, phrase=phrase,
++                        model_path=stage_boundary,
++                        metadata={
++                            "threshold": float(boundary_meta.get("threshold", 0.80)),
++                            "tensor_arena_size": 64 * 1024,
++                            "training_strategy": "endpoint_hard_negative_v1",
++                            "quality_summary": boundary_meta.get("quality_summary", {}),
++                        },
++                    )
++                install_bundle_artifacts(TRAINED_WAKE_WORDS_DIR, {p.name: p for p in staging.iterdir()})
++                prune_unreferenced_companion_artifacts(TRAINED_WAKE_WORDS_DIR, safe_word, load_bundle(staging, safe_word))
+ 
+             if json_path.parent == ROOT_DIR:
+-                with contextlib.suppress(Exception):
++                with contextlib.suppress(OSError):
+                     json_path.unlink()
+-                with contextlib.suppress(Exception):
++                with contextlib.suppress(OSError):
+                     tflite_path.unlink()
++
++
++def _detector_and_profile_already_published(bundle: dict, live_model: Path, source_model: Path) -> bool:
++    detector = bundle["micro_wake_word"]
++    digest = detector.get("model_sha256")
++    if not digest or hashlib.sha256(live_model.read_bytes()).hexdigest() != digest:
++        return False
++    if hashlib.sha256(source_model.read_bytes()).hexdigest() != digest:
++        return False
++    for section, suffix in (("wake_verifier", ".verifier.json"), ("wake_boundary", ".boundary.tflite")):
++        source = source_model.with_name(f"{source_model.stem}{suffix}")
++        if source.is_file():
++            published = bundle.get(section) or {}
++            live = live_model.with_name(source.name)
++            if not live.is_file() or hashlib.sha256(live.read_bytes()).hexdigest() != published.get("model_sha256"):
++                return False
++            if source.stat().st_mtime_ns > live.stat().st_mtime_ns:
++                return False
++    return True
+ 
+ 
+ def _metadata_float(value: Any) -> float | None:
+@@ -3669,14 +3688,17 @@
+     return new_tail
+ 
+ 
+-def _find_latest_output_pair(output_dir: Path) -> Tuple[Optional[Path], Optional[Path]]:
++def _find_latest_output_pair(
++    output_dir: Path, *, safe_word: str, started_ns: int,
++) -> Tuple[Optional[Path], Optional[Path]]:
+     if not output_dir.exists():
+         return (None, None)
+ 
+     tflites = sorted(
+         (model for model in output_dir.rglob("*.tflite")
+-         if not model.name.endswith((".boundary.tflite", ".oww.tflite", ".bak.tflite"))),
+-        key=lambda p: p.stat().st_mtime_ns, reverse=True,
++         if not model.name.endswith((".boundary.tflite", ".oww.tflite", ".bak.tflite"))
++         and model.stat().st_mtime_ns >= started_ns),
++        key=lambda p: (p.stem == safe_word, p.stat().st_mtime_ns), reverse=True,
+     )
+     if not tflites:
+         return (None, None)
+@@ -3700,13 +3722,11 @@
+     return obj
+ 
+ 
+-def _normalize_output_artifacts(safe_word: str, log_path: Path) -> None:
++def _normalize_output_artifacts(safe_word: str, log_path: Path, *, started_ns: int) -> None:
+     output_root = DATA_DIR / "output"
+-    tfl, js = _find_latest_output_pair(output_root)
+-
+-    if not tfl:
+-        _append_train_log(f"⚠️ No .tflite found in {output_root}")
+-        return
++    tfl, js = _find_latest_output_pair(output_root, safe_word=safe_word, started_ns=started_ns)
++    if not tfl or not js:
++        raise RuntimeError(f"Training produced no new detector and metadata pair in {output_root}")
+ 
+     new_tfl = tfl.parent / f"{safe_word}.tflite"
+     new_js = tfl.parent / f"{safe_word}.json"
+@@ -3749,7 +3769,7 @@
+     else:
+         _append_train_log("⚠️ No .json found to patch (model renamed only)")
+ 
+-    _sync_trained_wake_word_artifacts()
++    _sync_trained_wake_word_artifacts(completed_metadata=new_js)
+     _append_train_log(f"✅ Trained wake words synced to {TRAINED_WAKE_WORDS_DIR}")
+ 
+ 
+@@ -4231,6 +4251,7 @@
+         if needs_shared_tts:
+             _append_train_log("===== Shared TTS / MicroWakeWord stage =====")
+             _append_train_log(f"→ Running: {cmd_str}")
++            training_started_ns = time.time_ns()
+             with open(log_path, "a", encoding="utf-8") as lf:
+                 proc = subprocess.Popen(
+                     ["bash", "-lc", cmd_str],
+@@ -4277,8 +4298,7 @@
+             if train_boundary_only:
+                 model_outcomes["boundary"] = 0
+             elif train_microwakeword:
+-                _normalize_output_artifacts(safe_word, log_path)
+-                _sync_trained_wake_word_artifacts()
++                _normalize_output_artifacts(safe_word, log_path, started_ns=training_started_ns)
+                 model_outcomes["micro"] = 0
+             stage_results: list[int] = []
+             if train_openwakeword:
+diff --git a/train_room_verifier.py b/train_room_verifier.py
+--- a/train_room_verifier.py
++++ b/train_room_verifier.py
+@@ -778,6 +778,10 @@
+         if digest in seen:
+             return
+         seen.add(digest)
++        if source.split == "test" and condition == "room":
++            variant = "extra" if extra_hard_room else "base"
++            outcome = "genuine" if source.label else "negative"
++            counts[f"test_room_{variant}_{outcome}_clips"] += 1
+         if len(signal) < 4800:
+             signal = np.pad(signal, (0, 4800 - len(signal)))
+         model = Model(str(args.detector))
+@@ -1091,6 +1095,34 @@
+     # Keep the existing quality gate first. Each supported sound-alike, voice
+     # and room has equal influence within its group at the recall ceiling.
+     return aggregate[0], balanced if balanced is not None else -1.0, *aggregate[1:], not extra_rooms
++
++
++def shared_room_quality(selection, result):
++    weights, bias, cutoff = result[:3]
++    scores = np.asarray([feature @ weights + bias for _, feature in selection])
++    labels = np.asarray([window.source.label for window, _ in selection], dtype=bool)
++    return quality(scores, labels, cutoff)
++
++
++def shared_room_rank(stats):
++    recall = stats["genuine_wakes_kept"] / stats["genuine_wakes"]
++    eligible = recall >= MIN_GENUINE_RECALL
++    return eligible, stats["false_wakes_blocked"] if eligible else recall, recall
++
++
++def detector_and_verifier_room_quality(counts, held_out, *, extra_rooms):
++    def total(label):
++        base = counts.get(f"test_room_base_{label}_clips", 0)
++        return base + (counts.get(f"test_room_extra_{label}_clips", 0) if extra_rooms else 0)
++
++    return {
++        "genuine_clips": total("genuine"),
++        "negative_clips": total("negative"),
++        "detector_genuine_wakes": held_out["genuine_wakes"],
++        "detector_false_wakes": held_out["false_wakes"],
++        "genuine_wakes_passed": held_out["genuine_wakes_kept"],
++        "false_wakes_passed": held_out["false_wakes"] - held_out["false_wakes_blocked"],
++    }
+ 
+ 
+ def quality(scores: np.ndarray, labels: np.ndarray, threshold: float) -> dict:
+@@ -1674,6 +1706,20 @@
+             print(f"Room verifier replay: {index}/{len(windows)} acoustic windows", flush=True)
+     fits = []
+     features = {}
++    selection_indices = [index for index, window in enumerate(windows) if window.source.split == REFIT_SELECTION]
++    common_rooms = refit_selection_rooms(list(zip(windows, costs, strict=True)))
++
++    def selection_for(decoder):
++        key = json.dumps(decoder, separators=(",", ":"))
++        return [(windows[index], features[key][index]) for index in selection_indices]
++
++    def candidate_rank(row):
++        _, decoder, extra_rooms, _, result, _, _ = row
++        fallback = profile_selection_rank(result[-1], extra_rooms)
++        if not common_rooms:
++            return fallback
++        return (*shared_room_rank(shared_room_quality(selection_for(decoder), result)), *fallback)
++
+     for strategy, rivals, decoder, pronunciation, firmware_recipe in options:
+         key = json.dumps(decoder, separators=(",", ":"))
+         if key not in features:
+@@ -1687,16 +1733,24 @@
+             result = fit(variant, hard_rivals=rivals, pronunciation=pronunciation, firmware_recipe=firmware_recipe,
+                          enable_refit=False)
+             fits.append((strategy, decoder, extra_rooms, firmware_recipe, result, rivals, pronunciation))
+-    strategy, decoder, extra_rooms, firmware_recipe, result, rivals, pronunciation = max(
+-        fits, key=lambda row: profile_selection_rank(row[4][-1], row[2]),
+-    )
+-    if any(w.source.split == REFIT_SELECTION for w in windows):
+-        key = json.dumps(decoder, separators=(",", ":"))
+-        chosen = [(window, feature) for window, feature in zip(windows, features[key], strict=True)
+-                  if extra_rooms or not window.extra_hard_room]
+-        result = fit(chosen, hard_rivals=rivals, pronunciation=pronunciation, firmware_recipe=firmware_recipe)
++
++    if common_rooms:
++        # Try refits for the strongest measured candidates. They all use the
++        # exact same held-out rooms, with final test rooms kept independent.
++        finalists = sorted(fits, key=candidate_rank, reverse=True)[:3]
++        for strategy, decoder, extra_rooms, firmware_recipe, _, rivals, pronunciation in finalists:
++            key = json.dumps(decoder, separators=(",", ":"))
++            chosen = [(window, feature) for window, feature in zip(windows, features[key], strict=True)
++                      if extra_rooms or not window.extra_hard_room]
++            result = fit(chosen, hard_rivals=rivals, pronunciation=pronunciation, firmware_recipe=firmware_recipe)
++            fits.append((strategy, decoder, extra_rooms, firmware_recipe, result, rivals, pronunciation))
++
++    strategy, decoder, extra_rooms, firmware_recipe, result, _, _ = max(fits, key=candidate_rank)
+     coefficients, bias, cutoff, mode, cal, test, room = result
+     room.pop("calibration_fit_rank")
++    if common_rooms:
++        room["shared_room_selection"] = shared_room_quality(selection_for(decoder), result)
++    room["detector_and_verifier"] = detector_and_verifier_room_quality(counts, room["held_out"], extra_rooms=extra_rooms)
+     # The satellite profile has a fixed size limit. Keep the aggregate over
+     # every eligible phrase and include details for the largest misses.
+     for phase in ("threshold_calibration", "held_out"):
+diff --git a/training_summary.py b/training_summary.py
+--- a/training_summary.py
++++ b/training_summary.py
+@@ -8,6 +8,8 @@
+ from datetime import datetime, timezone
+ from pathlib import Path
+ from typing import Any, Mapping, Sequence
++
++from wake_bundle import verifier_matches_detector
+ 
+ 
+ MODEL_LABELS = {
+@@ -132,6 +134,16 @@
+             or not isinstance(detector, Mapping) or not detector.get("model_sha256")):
+         return None
+ 
++    model_name = str(detector.get("model") or "")
++    if model_name:
++        model_path = artifact_dir / model_name
++        try:
++            if (Path(model_name).name != model_name or model_path.is_symlink()
++                    or hashlib.sha256(model_path.read_bytes()).hexdigest() != detector["model_sha256"]):
++                return None
++        except OSError:
++            return None
++
+     path = artifact_dir / filename
+     if path.is_symlink() or not path.is_file():
+         return None
+@@ -148,7 +160,7 @@
+     if (not isinstance(profile, dict) or profile.get("type") != "phone_path_verifier"
+             or profile.get("version") != 1
+             or profile.get("detector_sha256") != descriptor.get("detector_sha256")
+-            or profile.get("detector_sha256") != detector["model_sha256"]):
++            or not verifier_matches_detector(profile, detector)):
+         return None
+ 
+     mode = profile.get("recommended_mode")
+@@ -174,6 +186,13 @@
+         _verifier_count_metric(child.get("held_out"), "Young-child wakes kept in loud room mixes",
+                                "genuine_wakes_kept", "genuine_wakes"),
+     ]
++    pipeline = room.get("detector_and_verifier")
++    holdout_metrics.extend((
++        _verifier_count_metric(pipeline, "Genuine room wakes passed by both stages",
++                               "genuine_wakes_passed", "genuine_clips"),
++        _verifier_count_metric(pipeline, "False room wakes passed by both stages",
++                               "false_wakes_passed", "negative_clips"),
++    ))
+     metrics = [metric for metric in holdout_metrics if metric is not None]
+     message = "Scores from held-out audio that the Trainer used to evaluate this verifier."
+     if not metrics:
+diff --git a/wake_bundle.py b/wake_bundle.py
+--- a/wake_bundle.py
++++ b/wake_bundle.py
+@@ -194,6 +194,25 @@
+         except FileNotFoundError:
+             pass
+ 
++def verifier_matches_detector(profile: Mapping[str, Any], detector: Mapping[str, Any]) -> bool:
++    """Check the weights and, when recorded, the detector's trigger settings."""
++    if not detector.get("model_sha256") or profile.get("detector_sha256") != detector["model_sha256"]:
++        return False
++    policy = profile.get("detector_policy")
++    if not isinstance(policy, Mapping):
++        return True
++    native = detector.get("tater_native")
++    native = native if isinstance(native, Mapping) else {}
++    micro = detector.get("micro")
++    micro = micro if isinstance(micro, Mapping) else {}
++    threshold = native.get("wake_threshold", micro.get("probability_cutoff"))
++    window = native.get("wake_sliding_window", micro.get("sliding_window_size"))
++    return (
++        (threshold is None or policy.get("threshold", threshold) == threshold)
++        and (window is None or policy.get("sliding_window", window) == window)
++    )
++
++
+ def publish_micro_wake_word(*, trained_dir: Path, safe_word: str, phrase: str, metadata: Mapping[str, Any], model_path: Path) -> Path:
+     model = Path(model_path).resolve()
+     if not model.is_file():
+@@ -203,8 +222,10 @@
+     bundle = _base_bundle(load_bundle(trained_dir, safe_word), safe_word, phrase)
+     bundle["micro_wake_word"] = section
+     verifier = bundle.get("wake_verifier")
+-    if isinstance(verifier, Mapping) and verifier.get("detector_sha256") != section["model_sha256"]:
+-        bundle.pop("wake_verifier")
++    if isinstance(verifier, Mapping):
++        previous_profile = read_json(Path(trained_dir) / f"{safe_word}.verifier.json")
++        if not verifier_matches_detector(previous_profile, section):
++            bundle.pop("wake_verifier")
+     path = _atomic_write(bundle_path(trained_dir, safe_word), bundle)
+     prune_unreferenced_companion_artifacts(trained_dir, safe_word, bundle)
+     return path
+@@ -238,7 +259,7 @@
+ 
+     acoustic_hash = profile.get("acoustic_sha256")
+     if (not isinstance(detector, Mapping) or not detector.get("model_sha256")
+-            or profile.get("detector_sha256") != detector.get("model_sha256")
++            or not verifier_matches_detector(profile, detector)
+             or normalize_phrase(profile.get("wake_word")) != normalize_phrase(bundle.get("wake_word"))
+             or profile.get("type") != "phone_path_verifier" or profile.get("version") != 1
+             or profile.get("recommended_mode") not in {"enforce", "observe"}
+diff --git a/wake_word_versions.py b/wake_word_versions.py
+--- a/wake_word_versions.py
++++ b/wake_word_versions.py
+@@ -228,6 +228,16 @@
+ def publish_version(data_dir: Path, trained_dir: Path, safe_word: str, run_id: str) -> dict[str, Any]:
+     """Validate everything before replacing files; roll back failed publication."""
+     run, _ = validate_version(data_dir, safe_word, run_id)
++    names = list(run.get("artifacts") or [])
++    sources = {name: artifact_path(data_dir, safe_word, run_id, name) for name in names}
++    install_bundle_artifacts(
++        trained_dir, sources, lambda: mark_published(data_dir, trained_dir, safe_word, run_id)
++    )
++    return run
++
++
++def install_bundle_artifacts(trained_dir: Path, sources: Mapping[str, Path], commit=None) -> None:
++    """Install a prevalidated bundle, rolling back if any file cannot be replaced."""
+     target = Path(trained_dir).resolve()
+     target.mkdir(parents=True, exist_ok=True)
+     with tempfile.TemporaryDirectory(prefix=".version-", dir=target) as temporary:
+@@ -235,25 +245,22 @@
+         backup = Path(temporary) / "backup"
+         stage.mkdir()
+         backup.mkdir()
+-        names = []
+-        for name in run.get("artifacts", []):
+-            source = artifact_path(data_dir, safe_word, run_id, name)
+-            shutil.copy2(source, stage / name)
++        names = sorted(sources, key=lambda name: name.endswith(".wake-bundle.json"))
++        for name in names:
+             destination = target / name
+             if destination.is_symlink():
+                 raise ValueError("Published artifacts must not be symbolic links.")
++            shutil.copy2(sources[name], stage / name)
+             if destination.exists():
+                 shutil.copy2(destination, backup / name)
+-            names.append(name)
+-        # Publish the manifest last. Keep unreferenced files: removing them is
+-        # unnecessary and could invalidate an existing consumer's cached JSON.
+-        names.sort(key=lambda name: name.endswith(".wake-bundle.json"))
++        # Publish the manifest last. Retain files referenced by cached bundles.
+         replaced = []
+         try:
+             for name in names:
+                 os.replace(stage / name, target / name)
+                 replaced.append(name)
+-            mark_published(data_dir, target, safe_word, run_id)
++            if commit is not None:
++                commit()
+         except Exception:
+             for name in reversed(replaced):
+                 if (backup / name).exists():
+@@ -261,4 +268,3 @@
+                 else:
+                     (target / name).unlink(missing_ok=True)
+             raise
+-    return run
+diff --git a/mww_hard_negatives.py b/mww_hard_negatives.py
+--- a/mww_hard_negatives.py
++++ b/mww_hard_negatives.py
+@@ -10,6 +10,7 @@
+ from difflib import SequenceMatcher
+ import hashlib
+ import importlib
++from itertools import zip_longest
+ import json
+ import os
+ from pathlib import Path
+@@ -76,16 +77,21 @@
+ 
+ 
+ def inventory(directories: list[Path]) -> list[dict]:
+-    rows = {}
++    sources_per_directory = []
++    seen = set()
+     for directory in directories:
+-        if not directory.is_dir():
+-            continue
++        sources = []
+         for path in directory.rglob("*.wav"):
+             resolved = path.resolve()
++            if resolved in seen or not resolved.is_file():
++                continue
++            seen.add(resolved)
+             stat = resolved.stat()
+-            rows[str(resolved)] = {"path": str(resolved), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+-    # A stable shuffle interleaves datasets rather than scanning only one first.
+-    return sorted(rows.values(), key=lambda row: hashlib.sha256(row["path"].encode()).hexdigest())
++            sources.append({"path": str(resolved), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns})
++        sources.sort(key=lambda row: hashlib.sha256(row["path"].encode()).hexdigest())
++        sources_per_directory.append(sources)
++    # Give each corpus a turn even when one contains far more clips.
++    return [row for group in zip_longest(*sources_per_directory) for row in group if row is not None]
+ 
+ 
+ def cache_identity(args, sources: list[dict]) -> str:
+@@ -428,7 +434,7 @@
+     result.add_argument("--qa-python", type=Path)
+     result.add_argument("--download-root", type=Path)
+     result.add_argument("--local-files-only", action="store_true")
+-    result.add_argument("--max-hours", type=float, default=float(os.environ.get("MWW_MINING_MAX_HOURS", "2")))
++    result.add_argument("--max-hours", type=float, default=float(os.environ.get("MWW_MINING_MAX_HOURS", "6")))
+     result.add_argument("--max-scan-seconds", type=float, default=float(os.environ.get("MWW_MINING_MAX_SCAN_SECONDS", "600")))
+     result.add_argument("--max-clips", type=int, default=128)
+     result.add_argument("--max-candidates", type=int, default=256)

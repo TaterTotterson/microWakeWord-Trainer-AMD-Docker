@@ -1,0 +1,77 @@
+diff --git a/scripts/train_nanowakeword.py b/scripts/train_nanowakeword.py
+index 5e7e119..0e087c9 100755
+--- a/scripts/train_nanowakeword.py
++++ b/scripts/train_nanowakeword.py
+@@ -315,7 +315,10 @@ def add_feature_bank_negatives(config: dict[str, Any], bank_dir: Path) -> None:
+ 
+ def nanowakeword_cmd() -> list[str]:
+     wrapper = ROOT_DIR / "scripts" / "nanowakeword_cli.py"
+-    return [sys.executable, str(wrapper)]
++    command = [sys.executable]
++    if os.environ.get("TATER_COMPANION_ROCM_PYTHON"):
++        command.append("/opt/amd-trainer/companion-runtime.py")
++    return [*command, str(wrapper)]
+ 
+ 
+ def resolved_feature_device() -> str:
+diff --git a/train_nanowakeword.sh b/train_nanowakeword.sh
+index 5092d27..3d23be6 100755
+--- a/train_nanowakeword.sh
++++ b/train_nanowakeword.sh
+@@ -53,7 +53,10 @@ RIR_DIR="${NWW_RIR_DIR:-$DATA_ROOT/rir_samples}"
+ FEATURE_BANK_DIR="${NWW_FEATURE_BANK_DIR:-$DATA_ROOT/feature_banks}"
+ VENV_DIR="${NWW_VENV_DIR:-$DATA_ROOT/.venv}"
+ 
+-if [[ -n "${NWW_PYTHON_BIN:-}" ]]; then
++if [[ -n "${TATER_COMPANION_ROCM_PYTHON:-}" ]]; then
++  source /opt/amd-trainer/companion-rocm-env.sh
++  PYTHON_BIN="$TATER_COMPANION_ROCM_PYTHON"
++elif [[ -n "${NWW_PYTHON_BIN:-}" ]]; then
+   PYTHON_BIN="$NWW_PYTHON_BIN"
+ elif command -v python3.12 >/dev/null 2>&1; then
+   PYTHON_BIN="$(command -v python3.12)"
+@@ -69,7 +72,9 @@ PY="$VENV_DIR/bin/python"
+ FEATURE_DEVICE="${NWW_FEATURE_DEVICE:-cpu}"
+ ONNX_RUNTIME_VERSION="${NWW_ONNX_RUNTIME_VERSION:-1.22.0}"
+ TRAIN_DEPS_KEY="cpu:${FEATURE_DEVICE}:ort-${ONNX_RUNTIME_VERSION}"
+-if [[ -n "${NWW_TORCH_CUDA:-}" && "${NWW_FORCE_CPU:-0}" != "1" ]]; then
++if [[ -n "${TATER_COMPANION_ROCM_PYTHON:-}" ]]; then
++  TRAIN_DEPS_KEY="$(rocm_companion_key):$TRAIN_DEPS_KEY"
++elif [[ -n "${NWW_TORCH_CUDA:-}" && "${NWW_FORCE_CPU:-0}" != "1" ]]; then
+   TRAIN_DEPS_KEY="${NWW_TORCH_VERSION:-2.6.0}+${NWW_TORCH_CUDA}:${FEATURE_DEVICE}:ort-${ONNX_RUNTIME_VERSION}"
+ fi
+ 
+@@ -77,7 +82,11 @@ mkdir -p "$OUTPUT_ROOT" "$EXPORT_DIR" "$POSITIVE_DIR" "$NEGATIVE_DIR" "$BACKGROU
+ 
+ if [[ ! -x "$PY" ]]; then
+   echo "Creating training venv: $VENV_DIR"
+-  "$PYTHON_BIN" -m venv "$VENV_DIR"
++  if [[ -n "${TATER_COMPANION_ROCM_PYTHON:-}" ]]; then
++    "$PYTHON_BIN" -m venv --system-site-packages "$VENV_DIR"
++  else
++    "$PYTHON_BIN" -m venv "$VENV_DIR"
++  fi
+ fi
+ 
+ # shellcheck disable=SC1091
+@@ -120,7 +129,9 @@ PY
+ 
+ if [[ ! -f "$VENV_DIR/.train_deps_installed" || "$(cat "$VENV_DIR/.train_deps_key" 2>/dev/null || true)" != "$TRAIN_DEPS_KEY" ]]; then
+   "$PY" -m pip install -U pip setuptools wheel
+-  if [[ -n "${NWW_TORCH_CUDA:-}" && "${NWW_FORCE_CPU:-0}" != "1" ]]; then
++  if [[ -n "${TATER_COMPANION_ROCM_PYTHON:-}" ]]; then
++    install_rocm_companion_requirements "$PY" "$VENV_DIR" "$ROOT_DIR/requirements-train.txt"
++  elif [[ -n "${NWW_TORCH_CUDA:-}" && "${NWW_FORCE_CPU:-0}" != "1" ]]; then
+     install_cuda_torch
+     FILTERED_REQUIREMENTS="$(write_filtered_train_requirements)"
+     TORCH_CONSTRAINTS="$VENV_DIR/requirements-train.torch-constraints.txt"
+@@ -163,4 +174,8 @@ export NWW_BACKGROUND_DIR="$BACKGROUND_DIR"
+ export NWW_RIR_DIR="$RIR_DIR"
+ export NWW_FEATURE_BANK_DIR="$FEATURE_BANK_DIR"
+ 
+-"$PY" scripts/train_nanowakeword.py "$@"
++if [[ -n "${TATER_COMPANION_ROCM_PYTHON:-}" ]]; then
++  "$PY" /opt/amd-trainer/companion-runtime.py scripts/train_nanowakeword.py "$@"
++else
++  "$PY" scripts/train_nanowakeword.py "$@"
++fi
