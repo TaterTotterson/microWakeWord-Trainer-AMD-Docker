@@ -60,6 +60,22 @@ RUN if ! git -C /opt/trainer apply --reverse --check /opt/amd-trainer/kaldi-tts-
       git -C /opt/trainer apply /opt/amd-trainer/kaldi-tts-qa.patch; \
     fi
 
+# Use the AMD release version in both the served bundle and frontend rebuilds.
+COPY VERSION /opt/trainer/VERSION
+RUN python3 - <<'PYTHON'
+import json
+from pathlib import Path
+
+trainer = Path("/opt/trainer")
+version = (trainer / "VERSION").read_text(encoding="utf-8").strip()
+bundle = trainer / "static/ui/trainer-ui.js"
+source = bundle.read_text(encoding="utf-8")
+placeholder = '"__AMD_TRAINER_VERSION__"'
+if not version or source.count(placeholder) != 1:
+    raise SystemExit("Unable to set the AMD Trainer version badge.")
+bundle.write_text(source.replace(placeholder, json.dumps(f"v{version}")), encoding="utf-8")
+PYTHON
+
 # train_wake_word launches this upstream shell script directly.
 RUN chmod a+x /opt/trainer/cli/wake_word_sample_trainer
 

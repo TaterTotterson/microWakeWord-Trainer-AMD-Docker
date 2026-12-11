@@ -25,6 +25,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check release version
+        run: test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
+
       - name: Reclaim runner disk space
         run: |
           sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc \
