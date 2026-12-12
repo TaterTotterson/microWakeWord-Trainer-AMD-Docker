@@ -1,2 +1,2 @@
-- Fixed the AMD community worker so openWakeWord and NanoWakeWord use the same ROCm training environments as manual training.
-- Community jobs can set up those GPU environments from scratch, including on hosts with older CPU training environments.
+- Fixed a NanoWakeWord permission error that could stop CNN and GRU training on AMD GPUs.
+- The AMD Trainer now stores NanoWakeWord’s downloaded phonemizer files in the training data directory, where the Trainer can write and reuse them across runs.

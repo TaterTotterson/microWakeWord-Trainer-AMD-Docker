@@ -1,5 +1,5 @@
 diff --git a/scripts/train_nanowakeword.py b/scripts/train_nanowakeword.py
-index 5e7e119..0e087c9 100755
+index 5e7e119..5014003 100755
 --- a/scripts/train_nanowakeword.py
 +++ b/scripts/train_nanowakeword.py
 @@ -315,7 +315,10 @@ def add_feature_bank_negatives(config: dict[str, Any], bank_dir: Path) -> None:
@@ -14,6 +14,17 @@ index 5e7e119..0e087c9 100755
  
  
  def resolved_feature_device() -> str:
+@@ -938,6 +941,9 @@ def run_nanowakeword(config_path: Path, stage_flags: list[str]) -> None:
+     cmd = [*nanowakeword_cmd(), "--config", str(config_path), *stage_flags]
+     log("")
+     log("$ " + " ".join(cmd))
+-    result = subprocess.run(cmd, cwd=str(ROOT_DIR), env=os.environ.copy())
++    # NanoWakeWord caches its phonemizer relative to the CLI working directory.
++    # In the AMD image, keep that cache beside the writable ROCm environment.
++    working_dir = Path(sys.prefix).parent if os.environ.get("TATER_COMPANION_ROCM_PYTHON") else ROOT_DIR
++    result = subprocess.run(cmd, cwd=working_dir, env=os.environ.copy())
+     if result.returncode != 0:
+         raise SystemExit(result.returncode)
 diff --git a/train_nanowakeword.sh b/train_nanowakeword.sh
 index 5092d27..3d23be6 100755
 --- a/train_nanowakeword.sh
