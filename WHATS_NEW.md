@@ -1,2 +1,2 @@
-- AMD Trainer releases now follow the same version series as the Apple and NVIDIA Trainers, starting with v49.
-- The web interface shows the AMD Trainer release version in its header.
+- Fixed the AMD community worker so openWakeWord and NanoWakeWord use the same ROCm training environments as manual training.
+- Community jobs can set up those GPU environments from scratch, including on hosts with older CPU training environments.
