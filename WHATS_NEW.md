@@ -1,2 +1,3 @@
-- Fixed a NanoWakeWord permission error that could stop CNN and GRU training on AMD GPUs.
-- The AMD Trainer now stores NanoWakeWord’s downloaded phonemizer files in the training data directory, where the Trainer can write and reuse them across runs.
+- **Faster checks for generated speech.** Acoustic checks filter static and silence. Kaldi checks English clips for repeated openings and full phrases, and generated-clip QA no longer runs Whisper.
+- **Resume interrupted voice generation.** Balanced training saves accepted clips and resumes from the checkpoint. Refills keep voices in their intended age group.
+- **Community training quality reports.** Published jobs can include per-model results for the wake detectors and wake boundary.

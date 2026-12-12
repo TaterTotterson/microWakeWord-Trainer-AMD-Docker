@@ -18,8 +18,7 @@ RUN python3 -m venv --system-site-packages /opt/trainer-rocm \
         'qwen-tts==0.1.1' soundfile 'huggingface_hub[hf_xet]<1' \
     && /opt/trainer-rocm/bin/python -c 'import torch; import qwen_tts; assert torch.version.hip'
 
-# Speech QA uses CTranslate2 and CPU ONNX. It has its own interpreter so
-# its dependencies cannot change the ROCm PyTorch environment.
+# The recorder and CPU clip QA share an interpreter isolated from ROCm PyTorch.
 RUN /usr/bin/python3.12 -m venv /opt/trainer-qa \
     && /opt/trainer-qa/bin/python -m pip install --no-cache-dir \
         --index-url https://download.pytorch.org/whl/cpu 'torch==2.9.1' 'torchaudio==2.9.1' \
@@ -59,6 +58,15 @@ COPY patches/kaldi-tts-qa.patch /opt/amd-trainer/kaldi-tts-qa.patch
 RUN if ! git -C /opt/trainer apply --reverse --check /opt/amd-trainer/kaldi-tts-qa.patch 2>/dev/null; then \
       git -C /opt/trainer apply /opt/amd-trainer/kaldi-tts-qa.patch; \
     fi
+
+COPY patches/tts-and-verifier-recovery.patch /opt/amd-trainer/tts-and-verifier-recovery.patch
+RUN git -C /opt/trainer apply /opt/amd-trainer/tts-and-verifier-recovery.patch
+
+COPY patches/community-quality.patch /opt/amd-trainer/community-quality.patch
+RUN git -C /opt/trainer apply /opt/amd-trainer/community-quality.patch
+
+COPY patches/kaldi-repeat-only.patch /opt/amd-trainer/kaldi-repeat-only.patch
+RUN git -C /opt/trainer apply /opt/amd-trainer/kaldi-repeat-only.patch
 
 # Use the AMD release version in both the served bundle and frontend rebuilds.
 COPY VERSION /opt/trainer/VERSION
