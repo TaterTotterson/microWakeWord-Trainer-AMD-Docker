@@ -26,47 +26,30 @@ RUN /usr/bin/python3.12 -m venv /opt/trainer-qa \
         'fastapi==0.115.6' 'python-multipart==0.0.9' 'piper-phonemize-cross==1.2.1' \
         'faster-whisper>=1,<2' 'av>=11,<19' 'silero-vad>=5,<7' 'onnxruntime>=1.18,<1.27'
 
-ARG TRAINER_REVISION=cae1e8f96756953374c9b71a16988160d6e5c9d7
+ARG TRAINER_REVISION=fd30edacd94c021538397974e8bfed5df1750555
 COPY patches/rocm.patch /opt/amd-trainer/rocm.patch
 RUN git init -q /opt/trainer \
     && git -C /opt/trainer fetch -q --depth=1 https://github.com/TaterTotterson/microWakeWord-Trainer-Nvidia-Docker.git "${TRAINER_REVISION}" \
     && git -C /opt/trainer checkout -q --detach FETCH_HEAD \
     && git -C /opt/trainer apply /opt/amd-trainer/rocm.patch
 
-COPY patches/community-publication.patch /opt/amd-trainer/community-publication.patch
-RUN git -C /opt/trainer apply /opt/amd-trainer/community-publication.patch
-
+# ROCm readiness and AMD branding stay separate from shared NVIDIA features.
 COPY patches/web-ui.patch /opt/amd-trainer/web-ui.patch
 RUN git -C /opt/trainer apply /opt/amd-trainer/web-ui.patch \
     && apt-get update && apt-get install -y --no-install-recommends gh \
     && rm -rf /var/lib/apt/lists/* \
     && /opt/trainer-qa/bin/python -m pip install --no-cache-dir \
-        'uvicorn[standard]==0.30.6' 'onnx-asr[hub]>=0.12.0,<1' 'onnxruntime>=1.18,<1.27'
+        'uvicorn[standard]==0.30.6' 'httpx==0.28.1' 'onnx-asr[hub]>=0.12.0,<1' 'onnxruntime>=1.18,<1.27'
 
 COPY patches/training-progress.patch /opt/amd-trainer/training-progress.patch
 RUN git -C /opt/trainer apply /opt/amd-trainer/training-progress.patch
 
-COPY patches/wake-quality.patch /opt/amd-trainer/wake-quality.patch
-COPY patches/openwakeword-quality.patch /opt/trainer/openwakeword-quality.patch
-RUN git -C /opt/trainer apply /opt/amd-trainer/wake-quality.patch
-
-COPY patches/version-history.patch /opt/amd-trainer/version-history.patch
-RUN git -C /opt/trainer apply /opt/amd-trainer/version-history.patch
-
-# Share the speech QA update while the upstream Trainer revision is pinned.
-COPY patches/kaldi-tts-qa.patch /opt/amd-trainer/kaldi-tts-qa.patch
-RUN if ! git -C /opt/trainer apply --reverse --check /opt/amd-trainer/kaldi-tts-qa.patch 2>/dev/null; then \
-      git -C /opt/trainer apply /opt/amd-trainer/kaldi-tts-qa.patch; \
-    fi
-
-COPY patches/tts-and-verifier-recovery.patch /opt/amd-trainer/tts-and-verifier-recovery.patch
-RUN git -C /opt/trainer apply /opt/amd-trainer/tts-and-verifier-recovery.patch
-
-COPY patches/community-quality.patch /opt/amd-trainer/community-quality.patch
-RUN git -C /opt/trainer apply /opt/amd-trainer/community-quality.patch
-
-COPY patches/kaldi-repeat-only.patch /opt/amd-trainer/kaldi-repeat-only.patch
-RUN git -C /opt/trainer apply /opt/amd-trainer/kaldi-repeat-only.patch
+# Verify publication, closeout, safe cleanup, retained credit, and shared inputs
+# against the actual upstream source with the AMD patches applied.
+RUN cd /opt/trainer \
+    && PYTHONDONTWRITEBYTECODE=1 DATA_DIR=/tmp/amd-trainer-tests /opt/trainer-qa/bin/python -m unittest discover -s tests -p test_community_training.py \
+    && PYTHONDONTWRITEBYTECODE=1 /opt/trainer-qa/bin/python -m unittest discover -s tests -p test_training_overview.py \
+    && rm -rf /tmp/amd-trainer-tests
 
 # Use the AMD release version in both the served bundle and frontend rebuilds.
 COPY VERSION /opt/trainer/VERSION

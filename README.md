@@ -212,11 +212,17 @@ To contribute training time, [request collaborator access](https://github.com/Ta
 then connect GitHub in **More → Community training**.
 [Community training guide](https://github.com/TaterTotterson/microWakeWord-Trainer-Nvidia-Docker/blob/main/docs/community-training.md)
 
+After verifying publication and closing the GitHub request, the worker
+removes the job’s generated audio, features, checkpoints, and local results.
+Shared inputs, saved personal words, and contribution history are preserved.
+Jobs awaiting publication or issue closeout keep their workspaces for recovery.
+For older published job folders, pause the worker and use **Clean up job data**.
+
 ## License and credits
 
 The Dockerfile builds on ROCm 10.2 and a pinned revision of the
-[NVIDIA Docker Trainer](https://github.com/TaterTotterson/microWakeWord-Trainer-Nvidia-Docker/tree/cae1e8f96756953374c9b71a16988160d6e5c9d7),
-with AMD GPU, web UI, and community publishing patches. Build from this checkout
+[NVIDIA Docker Trainer](https://github.com/TaterTotterson/microWakeWord-Trainer-Nvidia-Docker/tree/fd30edacd94c021538397974e8bfed5df1750555),
+with AMD GPU, web UI, and training progress patches. Build from this checkout
 with `docker build -t tater-wakeword-trainer-amd:dev .`.
 
 - [What's New](WHATS_NEW.md)

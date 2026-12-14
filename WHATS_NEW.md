@@ -1,3 +1,3 @@
-- **Faster checks for generated speech.** Acoustic checks filter static and silence. Kaldi checks English clips for repeated openings and full phrases, and generated-clip QA no longer runs Whisper.
-- **Resume interrupted voice generation.** Balanced training saves accepted clips and resumes from the checkpoint. Refills keep voices in their intended age group.
-- **Community training quality reports.** Published jobs can include per-model results for the wake detectors and wake boundary.
+- **Automatic community job cleanup.** After publication is verified and the GitHub request is closed, the AMD worker removes the job’s generated audio, features, checkpoints, and local results. Shared inputs, saved personal words, and contribution history are preserved.
+- **Safe recovery.** Jobs awaiting upload or issue closeout keep their workspaces. Interrupted cleanup keeps its receipt so the worker can retry.
+- **Updated shared trainer.** AMD now builds from NVIDIA Trainer v49.8, including its cleanup fix, publication recovery, and live model results. Superseded backport patches have been removed while AMD’s ROCm support is retained.

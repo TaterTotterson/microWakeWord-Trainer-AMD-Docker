@@ -33,33 +33,43 @@
  
 --- a/frontend/src/TrainerApp.vue
 +++ b/frontend/src/TrainerApp.vue
-@@ -344,5 +344,5 @@
+@@ -343,7 +343,7 @@
+ <template>
    <div class="app-shell trainer-shell">
      <header class="workspace-topbar">
 -      <div class="workspace-brand"><picture class="tater-brand-symbol"><source media="(prefers-color-scheme: light)" :srcset="brandLogoLightUrl" /><img class="tater-brand-logo" :src="brandLogoUrl" alt="Tater" width="112" height="56" /></picture><div><h1>Wake Word Trainer</h1><div class="local-trainer-status"><span>{{ isApple ? 'Apple Silicon · local trainer' : 'NVIDIA · Docker / CUDA' }}</span><small>{{ trainerVersion }}</small><small :title="trainer.liveState === 'live' ? 'Updates arrive automatically' : 'Updates retry automatically when the connection returns'">{{ ({ live: 'Live', connecting: 'Connecting…', reconnecting: 'Reconnecting…', polling: 'Auto refresh', paused: 'Paused' })[trainer.liveState] }}</small></div></div></div>
 +      <div class="workspace-brand"><picture class="tater-brand-symbol"><source media="(prefers-color-scheme: light)" :srcset="brandLogoLightUrl" /><img class="tater-brand-logo" :src="brandLogoUrl" alt="Tater" width="112" height="56" /></picture><div><h1>Wake Word Trainer</h1><div class="local-trainer-status"><span>{{ isApple ? 'Apple Silicon · local trainer' : 'AMD · Docker / ROCm' }}</span><small>{{ trainerVersion }}</small><small :title="trainer.liveState === 'live' ? 'Updates arrive automatically' : 'Updates retry automatically when the connection returns'">{{ ({ live: 'Live', connecting: 'Connecting…', reconnecting: 'Reconnecting…', polling: 'Auto refresh', paused: 'Paused' })[trainer.liveState] }}</small></div></div></div>
        <nav class="workspace-nav" aria-label="Trainer areas">
          <button v-for="tab in tabs" :key="tab.id" type="button" :aria-current="trainer.activeView === tab.id || (tab.id === 'firmware' && trainer.activeView === 'word') ? 'page' : undefined" @click="changeView(tab.id)"><UiIcon :name="tab.icon" />{{ tab.label }}<span v-if="tab.id === 'captured' && trainer.captured.captured_count" class="nav-count">{{ trainer.captured.captured_count }}</span></button>
-@@ -389,5 +389,5 @@
+         <button v-if="hasConsole" type="button" :aria-current="trainer.activeView === 'training' ? 'page' : undefined" @click="changeView('training')"><UiIcon name="activity" />Training</button>
+@@ -388,7 +388,7 @@
+                 </article>
                </div>
              </section>
 -            <aside class="stack"><section class="panel"><h3>This training run</h3><dl class="training-run-summary"><div><dt>Wake word</dt><dd>{{ currentTrainingWord }}</dd></div><div><dt>Trainer</dt><dd>{{ isApple ? 'Apple Silicon · local trainer' : 'NVIDIA · Docker / CUDA' }}</dd></div><div><dt>Recordings</dt><dd>{{ personalCount }} personal · {{ negativeCount }} negatives</dd></div><div v-if="trainer.trainingTargets.length"><dt>Requested models</dt><dd>{{ trainer.trainingTargets.join(', ') }}</dd></div><div><dt>Published JSON</dt><dd>Existing versions remain available</dd></div></dl></section><section class="panel"><h3>When it is ready</h3><p class="workspace-note">Validation results, a saved version, and its JSON links appear on the word’s page.</p><div class="row"><span class="pill">Bundle JSON</span><span class="pill">ESPHome JSON with MicroWakeWord</span></div></section></aside>
 +            <aside class="stack"><section class="panel"><h3>This training run</h3><dl class="training-run-summary"><div><dt>Wake word</dt><dd>{{ currentTrainingWord }}</dd></div><div><dt>Trainer</dt><dd>{{ isApple ? 'Apple Silicon · local trainer' : 'AMD · Docker / ROCm' }}</dd></div><div><dt>Recordings</dt><dd>{{ personalCount }} personal · {{ negativeCount }} negatives</dd></div><div v-if="trainer.trainingTargets.length"><dt>Requested models</dt><dd>{{ trainer.trainingTargets.join(', ') }}</dd></div><div><dt>Published JSON</dt><dd>Existing versions remain available</dd></div></dl></section><section class="panel"><h3>When it is ready</h3><p class="workspace-note">Validation results, a saved version, and its JSON links appear on the word’s page.</p><div class="row"><span class="pill">Bundle JSON</span><span class="pill">ESPHome JSON with MicroWakeWord</span></div></section></aside>
            </div>
  
+             <section v-if="!trainer.training.running && trainer.training.summary?.models?.length" class="training-summary-card">
 --- a/static/ui/trainer-ui.js
 +++ b/static/ui/trainer-ui.js
-@@ -5789,5 +5789,5 @@
+@@ -5955,8 +5955,8 @@
+ 				width: "112",
  				height: "56"
- 			})]), U("div", null, [y[75] ||= U("h1", null, "Wake Word Trainer", -1), U("div", mf, [
--				U("span", null, j("NVIDIA · Docker / CUDA"), 1),
-+				U("span", null, j("AMD · Docker / ROCm"), 1),
- 				U("small", null, j("v49.4")),
- 				U("small", { title: I(Y).liveState === "live" ? "Updates arrive automatically" : "Updates retry automatically when the connection returns" }, j({
-@@ -5982,5 +5982,5 @@
- 					]), U("aside", Kf, [U("section", qf, [y[94] ||= U("h3", null, "This training run", -1), U("dl", Jf, [
- 						U("div", null, [y[89] ||= U("dt", null, "Wake word", -1), U("dd", null, j(h.value), 1)]),
--						U("div", null, [y[90] ||= U("dt", null, "Trainer", -1), U("dd", null, j("NVIDIA · Docker / CUDA"), 1)]),
-+						U("div", null, [y[90] ||= U("dt", null, "Trainer", -1), U("dd", null, j("AMD · Docker / ROCm"), 1)]),
- 						U("div", null, [y[91] ||= U("dt", null, "Recordings", -1), U("dd", null, j(I(pl)) + " personal · " + j(I(ml)) + " negatives", 1)]),
- 						I(Y).trainingTargets.length ? (V(), H("div", Yf, [y[92] ||= U("dt", null, "Requested models", -1), U("dd", null, j(I(Y).trainingTargets.join(", ")), 1)])) : K("", !0),
+ 			})]), U("div", null, [y[75] ||= U("h1", null, "Wake Word Trainer", -1), U("div", Lf, [
+-				U("span", null, N("NVIDIA · Docker / CUDA"), 1),
+-				U("small", null, N("v49.8")),
++				U("span", null, N("AMD · Docker / ROCm"), 1),
++				U("small", null, N("__AMD_TRAINER_VERSION__")),
+ 				U("small", { title: L(Y).liveState === "live" ? "Updates arrive automatically" : "Updates retry automatically when the connection returns" }, N({
+ 					live: "Live",
+ 					connecting: "Connecting…",
+@@ -6148,7 +6148,7 @@
+ 						], 10, fp))), 128))])) : K("", !0)
+ 					]), U("aside", hp, [U("section", gp, [y[94] ||= U("h3", null, "This training run", -1), U("dl", _p, [
+ 						U("div", null, [y[89] ||= U("dt", null, "Wake word", -1), U("dd", null, N(h.value), 1)]),
+-						U("div", null, [y[90] ||= U("dt", null, "Trainer", -1), U("dd", null, N("NVIDIA · Docker / CUDA"), 1)]),
++						U("div", null, [y[90] ||= U("dt", null, "Trainer", -1), U("dd", null, N("AMD · Docker / ROCm"), 1)]),
+ 						U("div", null, [y[91] ||= U("dt", null, "Recordings", -1), U("dd", null, N(L(pl)) + " personal · " + N(L(ml)) + " negatives", 1)]),
+ 						L(Y).trainingTargets.length ? (V(), H("div", vp, [y[92] ||= U("dt", null, "Requested models", -1), U("dd", null, N(L(Y).trainingTargets.join(", ")), 1)])) : K("", !0),
+ 						y[93] ||= U("div", null, [U("dt", null, "Published JSON"), U("dd", null, "Existing versions remain available")], -1)
