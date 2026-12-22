@@ -1,3 +1,4 @@
-- **Automatic community job cleanup.** After publication is verified and the GitHub request is closed, the AMD worker removes the job’s generated audio, features, checkpoints, and local results. Shared inputs, saved personal words, and contribution history are preserved.
-- **Safe recovery.** Jobs awaiting upload or issue closeout keep their workspaces. Interrupted cleanup keeps its receipt so the worker can retry.
-- **Updated shared trainer.** AMD now builds from NVIDIA Trainer v49.8, including its cleanup fix, publication recovery, and live model results. Superseded backport patches have been removed while AMD’s ROCm support is retained.
+- **Pocket setup works again on fresh installs.** Pocket TTS 4.0.1 now installs with `tokenizers` 0.23.3. Version 1.0 removed a function Pocket uses to load the voice model.
+- **Automatic repair.** If setup failed, retry **Check and download** after updating. Setup and speech generation can replace an incompatible tokenizer without rebuilding the environment or deleting downloaded models, sign-in details, or training progress.
+- **Clearer setup errors.** Pocket now distinguishes dependency problems from connection failures.
+- **Updated shared trainer.** The AMD image now uses the Pocket fix from NVIDIA Trainer v49.9. ROCm settings are unchanged.

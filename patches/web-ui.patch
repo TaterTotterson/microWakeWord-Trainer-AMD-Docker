@@ -58,7 +58,7 @@
  				height: "56"
  			})]), U("div", null, [y[75] ||= U("h1", null, "Wake Word Trainer", -1), U("div", Lf, [
 -				U("span", null, N("NVIDIA · Docker / CUDA"), 1),
--				U("small", null, N("v49.8")),
+-				U("small", null, N("v49.9")),
 +				U("span", null, N("AMD · Docker / ROCm"), 1),
 +				U("small", null, N("__AMD_TRAINER_VERSION__")),
  				U("small", { title: L(Y).liveState === "live" ? "Updates arrive automatically" : "Updates retry automatically when the connection returns" }, N({

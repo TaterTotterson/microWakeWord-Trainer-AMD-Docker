@@ -26,7 +26,7 @@ RUN /usr/bin/python3.12 -m venv /opt/trainer-qa \
         'fastapi==0.115.6' 'python-multipart==0.0.9' 'piper-phonemize-cross==1.2.1' \
         'faster-whisper>=1,<2' 'av>=11,<19' 'silero-vad>=5,<7' 'onnxruntime>=1.18,<1.27'
 
-ARG TRAINER_REVISION=fd30edacd94c021538397974e8bfed5df1750555
+ARG TRAINER_REVISION=9d02c42ca0e42359e44e72964319caf15dc3cf75
 COPY patches/rocm.patch /opt/amd-trainer/rocm.patch
 RUN git init -q /opt/trainer \
     && git -C /opt/trainer fetch -q --depth=1 https://github.com/TaterTotterson/microWakeWord-Trainer-Nvidia-Docker.git "${TRAINER_REVISION}" \

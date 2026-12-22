@@ -221,7 +221,7 @@ For older published job folders, pause the worker and use **Clean up job data**.
 ## License and credits
 
 The Dockerfile builds on ROCm 10.2 and a pinned revision of the
-[NVIDIA Docker Trainer](https://github.com/TaterTotterson/microWakeWord-Trainer-Nvidia-Docker/tree/fd30edacd94c021538397974e8bfed5df1750555),
+[NVIDIA Docker Trainer](https://github.com/TaterTotterson/microWakeWord-Trainer-Nvidia-Docker/tree/9d02c42ca0e42359e44e72964319caf15dc3cf75),
 with AMD GPU, web UI, and training progress patches. Build from this checkout
 with `docker build -t tater-wakeword-trainer-amd:dev .`.
 
